@@ -47,6 +47,7 @@ from app.models import AuditEvent, KnowledgeDocument, Ticket  # noqa: E402
 from app.services.indexing import index_document  # noqa: E402
 from app.services.knowledge import seed_documents  # noqa: E402
 from app.services.knowledge_seed import load_seed_documents  # noqa: E402
+from app.services.classification import ClassificationService  # noqa: E402
 from app.services.resolution import ResolutionService  # noqa: E402
 from app.services.retrieval import RetrievalService  # noqa: E402
 
@@ -236,6 +237,13 @@ def retriever(embedder):
 @pytest.fixture()
 def resolver(llm):
     return ResolutionService(llm)
+
+
+@pytest.fixture()
+def classifier(llm):
+    """A raw ClassificationService wrapping the mock LLM, for tests (such as the evaluation
+    runner's) that call the pipeline's services directly instead of through the API."""
+    return ClassificationService(llm)
 
 
 @pytest.fixture()
