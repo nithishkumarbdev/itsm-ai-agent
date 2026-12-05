@@ -1,14 +1,15 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_embedding_client, get_retrieval_service
 from app.db.database import get_db
 from app.embeddings.base import EmbeddingClient
-from app.models import KnowledgeDocument
+from app.models import KnowledgeChunk, KnowledgeDocument
 from app.schemas.classification import Category
-from app.schemas.retrieval import IndexResultRead, KnowledgeSearchRequest, KnowledgeSearchResponse
+from app.schemas.retrieval import IndexResultRead, KnowledgeChunkRead, KnowledgeSearchRequest, KnowledgeSearchResponse
 from app.schemas.knowledge import (
     KnowledgeDocumentCreate,
     KnowledgeDocumentRead,
@@ -109,3 +110,22 @@ def index_knowledge_document(
     result = index_document(db, document, embedder)
     db.commit()
     return result
+
+
+@router.get("/chunks/{chunk_id}", response_model=KnowledgeChunkRead, responses=NOT_FOUND)
+def get_knowledge_chunk(chunk_id: uuid.UUID, db: Session = Depends(get_db)):
+    """One chunk's full text, by id. Used to show exactly what a ticket's retrieved_documents
+    reference points at. A chunk id a ticket stored can stop resolving if the document was
+    re-indexed since (see app/services/indexing.py): that is a 404, not a fabricated result."""
+    row = db.execute(
+        select(KnowledgeChunk, KnowledgeDocument)
+        .join(KnowledgeDocument, KnowledgeChunk.document_id == KnowledgeDocument.id)
+        .where(KnowledgeChunk.id == chunk_id)
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge chunk not found")
+    chunk, document = row
+    return KnowledgeChunkRead(
+        id=chunk.id, document_id=document.id, document_title=document.title, category=document.category,
+        chunk_index=chunk.chunk_index, section=chunk.section, content=chunk.content, document_version=chunk.document_version,
+    )

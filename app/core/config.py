@@ -34,6 +34,11 @@ class Settings(BaseSettings):
     embedding_dimension: int = Field(default=1536, gt=0)  # must match the model's output size
     embedding_timeout_seconds: float = 30.0
 
+    # --- Dashboard (frontend) ---
+    # The browser origin allowed to call this API in dev. Not a secret: CORS only controls
+    # which origins a BROWSER will let JS read responses from, nothing else.
+    frontend_origin: str = "http://localhost:5173"
+
     retrieval_top_k: int = Field(default=5, ge=1, le=20)  # most chunks returned per search
     # Minimum cosine similarity for a chunk to count as relevant. This is a starting
     # point for text-embedding-3-small, NOT a validated value: tune it with real data.

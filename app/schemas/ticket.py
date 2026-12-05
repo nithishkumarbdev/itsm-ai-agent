@@ -87,3 +87,24 @@ class StatusUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     status: TicketStatus
+
+
+class TicketListResponse(BaseModel):
+    """A page of tickets, with the total count so the dashboard can show "Page X of Y"
+    without fetching every ticket."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    items: list[TicketRead]
+    total: int
+    limit: int
+    offset: int
+
+
+class TicketStats(BaseModel):
+    """Aggregate counts for the dashboard overview. Computed by the database (COUNT ... GROUP
+    BY), never by fetching every ticket into the API process."""
+
+    total: int
+    by_status: dict[str, int]
+    by_guardrail_status: dict[str, int]

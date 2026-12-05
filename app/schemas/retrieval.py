@@ -68,3 +68,19 @@ class IndexResultRead(BaseModel):
     status: Literal["indexed", "unchanged", "skipped_inactive"]
     chunk_count: int
     embedding_model: str
+
+
+class KnowledgeChunkRead(BaseModel):
+    """One stored chunk's content, looked up directly by id (for example to show the full
+    text of a chunk a ticket's retrieved_documents references)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    document_id: uuid.UUID
+    document_title: str
+    category: str
+    chunk_index: int
+    section: str
+    content: str
+    document_version: int

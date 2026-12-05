@@ -2,11 +2,12 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from app import models  # noqa: F401  (importing registers the tables on Base)
-from app.api.routes import health, knowledge, tickets
+from app.api.routes import evaluation, health, knowledge, tickets
 from app.core.config import settings
 from app.db.database import Base, engine
 from app.embeddings.base import EmbeddingError
@@ -25,10 +26,21 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title=settings.app_name, version="0.9.0", lifespan=lifespan)
+app = FastAPI(title=settings.app_name, version="0.11.0", lifespan=lifespan)
+
+# Only the dashboard's own dev-server origin is allowed, not "*": this only governs which
+# browser origins may read API responses, so it is still worth being specific even though
+# there is no authentication yet (see the README's Dashboard section).
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[settings.frontend_origin],
+    allow_methods=["GET", "POST", "PATCH"],
+    allow_headers=["Content-Type"],
+)
 app.include_router(health.router)
 app.include_router(tickets.router)
 app.include_router(knowledge.router)
+app.include_router(evaluation.router)
 
 
 # --- Error handling for every endpoint -------------------------------------------

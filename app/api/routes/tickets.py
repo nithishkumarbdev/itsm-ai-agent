@@ -1,19 +1,22 @@
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_classification_service, get_resolution_service, get_retrieval_service
 from app.audit import record_event
 from app.db.database import get_db
 from app.lifecycle import change_status
-from app.models import AuditEvent, AuditEventType, Ticket
+from app.models import AuditEvent, AuditEventType, Ticket, TicketStatus
 from app.schemas.audit_event import AuditEventRead
-from app.schemas.ticket import StatusUpdate, TicketCreate, TicketRead
+from app.schemas.classification import Category
+from app.schemas.ticket import StatusUpdate, TicketCreate, TicketListResponse, TicketRead, TicketStats
 from app.services.classification import ClassificationService
 from app.services.resolution import ResolutionService
 from app.services.retrieval import RetrievalService
+from app.services.routing import Team
 from app.workflow import run_processing
 
 router = APIRouter(prefix="/tickets", tags=["tickets"])
@@ -50,15 +53,80 @@ def create_ticket(payload: TicketCreate, db: Session = Depends(get_db)):
     return ticket
 
 
-@router.get("", response_model=list[TicketRead])
+SortField = Literal["created_at", "priority", "status"]
+
+# Secondary tie-breaker is always Ticket.id, so paging through results is stable even when
+# many tickets share the same sort value (e.g. the same status or priority).
+_SORT_COLUMNS = {"created_at": Ticket.created_at, "priority": Ticket.priority, "status": Ticket.status}
+
+
+def _ticket_filters(
+    stmt,
+    *,
+    status_: str | None,
+    priority: str | None,
+    category: str | None,
+    assigned_team: str | None,
+    guardrail_status: str | None,
+    q: str | None,
+):
+    if status_ is not None:
+        stmt = stmt.where(Ticket.status == status_)
+    if priority is not None:
+        stmt = stmt.where(Ticket.priority == priority)
+    if category is not None:
+        stmt = stmt.where(Ticket.category == category)
+    if assigned_team is not None:
+        stmt = stmt.where(Ticket.assigned_team == assigned_team)
+    if guardrail_status is not None:
+        stmt = stmt.where(Ticket.guardrail_status == guardrail_status)
+    if q:
+        stmt = stmt.where(Ticket.title.ilike(f"%{q}%"))
+    return stmt
+
+
+@router.get("", response_model=TicketListResponse)
 def list_tickets(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    status_: TicketStatus | None = Query(None, alias="status"),
+    priority: Literal["P1", "P2", "P3", "P4"] | None = None,
+    category: Category | None = None,
+    assigned_team: Team | None = None,
+    guardrail_status: Literal["passed", "requires_human_review", "ungrounded", "blocked_restricted_content"] | None = None,
+    q: str | None = Query(None, max_length=200, description="Case-insensitive substring match on the title"),
+    sort_by: SortField = "created_at",
+    sort_dir: Literal["asc", "desc"] = "desc",
     db: Session = Depends(get_db),
 ):
-    """List tickets, newest first."""
-    stmt = select(Ticket).order_by(Ticket.created_at.desc(), Ticket.id.desc())
-    return db.scalars(stmt.limit(limit).offset(offset)).all()
+    """List tickets, filtered/sorted/paginated. Every filter is optional; omitting one means
+    "any value", not "null" -- there is no way to ask for tickets with, say, no category,
+    since that is a backend validation/processing state, not a queue filter an operator needs.
+    """
+    base = _ticket_filters(
+        select(Ticket), status_=status_.value if status_ else None, priority=priority, category=category.value if category else None,
+        assigned_team=assigned_team.value if assigned_team else None, guardrail_status=guardrail_status, q=q,
+    )
+    total = db.scalar(select(func.count()).select_from(base.subquery()))
+
+    column = _SORT_COLUMNS[sort_by]
+    order = (column.asc(), Ticket.id.asc()) if sort_dir == "asc" else (column.desc(), Ticket.id.desc())
+    items = db.scalars(base.order_by(*order).limit(limit).offset(offset)).all()
+    return TicketListResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+@router.get("/stats", response_model=TicketStats)
+def get_ticket_stats(db: Session = Depends(get_db)):
+    """Counts for the dashboard overview, computed by the database. Routed before
+    /{ticket_id} so "stats" is never parsed as a ticket id."""
+    total = db.scalar(select(func.count()).select_from(Ticket))
+    by_status = dict(db.execute(select(Ticket.status, func.count()).group_by(Ticket.status)).all())
+    by_guardrail = dict(
+        db.execute(
+            select(Ticket.guardrail_status, func.count()).where(Ticket.guardrail_status.is_not(None)).group_by(Ticket.guardrail_status)
+        ).all()
+    )
+    return TicketStats(total=total, by_status=by_status, by_guardrail_status=by_guardrail)
 
 
 @router.get("/{ticket_id}", response_model=TicketRead, responses=NOT_FOUND)
