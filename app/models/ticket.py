@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from enum import StrEnum
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, String, Text, Uuid
+from sqlalchemy import JSON, Boolean, DateTime, Float, String, Text, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.database import Base
@@ -33,6 +33,10 @@ class Ticket(Base):
     """
 
     __tablename__ = "tickets"
+    # An integration (for example n8n) may retry an event. The pair (source, external_event_id)
+    # identifies one external event; the database, not the caller, enforces "at most one ticket
+    # per event". Tickets created without an event id have NULL there, and NULLs never collide.
+    __table_args__ = (UniqueConstraint("source", "external_event_id", name="uq_tickets_source_external_event"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
 
@@ -42,6 +46,7 @@ class Ticket(Base):
     title: Mapped[str] = mapped_column(String(200))
     description: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(30), default=TicketStatus.NEW.value, index=True)
+    external_event_id: Mapped[str | None] = mapped_column(String(200))  # set only by integration intake
 
     # --- classification / routing (NULL = not done yet) ---
     category: Mapped[str | None] = mapped_column(String(50))

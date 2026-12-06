@@ -34,6 +34,11 @@ class Settings(BaseSettings):
     embedding_dimension: int = Field(default=1536, gt=0)  # must match the model's output size
     embedding_timeout_seconds: float = 30.0
 
+    # --- Integrations (n8n) ---
+    # Shared secret that the /integrations endpoints require in the X-Integration-Key header.
+    # If it is not set those endpoints refuse every request (they never fall back to open).
+    integration_api_key: SecretStr | None = None
+
     # --- Dashboard (frontend) ---
     # The browser origin allowed to call this API in dev. Not a secret: CORS only controls
     # which origins a BROWSER will let JS read responses from, nothing else.

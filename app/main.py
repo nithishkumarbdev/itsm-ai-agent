@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from app import models  # noqa: F401  (importing registers the tables on Base)
-from app.api.routes import evaluation, health, knowledge, tickets
+from app.api.routes import evaluation, health, integrations, knowledge, tickets
 from app.core.config import settings
 from app.db.database import Base, engine
 from app.embeddings.base import EmbeddingError
@@ -26,7 +26,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title=settings.app_name, version="0.11.0", lifespan=lifespan)
+app = FastAPI(title=settings.app_name, version="0.12.0", lifespan=lifespan)
 
 # Only the dashboard's own dev-server origin is allowed, not "*": this only governs which
 # browser origins may read API responses, so it is still worth being specific even though
@@ -41,6 +41,7 @@ app.include_router(health.router)
 app.include_router(tickets.router)
 app.include_router(knowledge.router)
 app.include_router(evaluation.router)
+app.include_router(integrations.router)
 
 
 # --- Error handling for every endpoint -------------------------------------------
