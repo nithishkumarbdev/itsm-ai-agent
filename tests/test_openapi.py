@@ -15,6 +15,8 @@ EXPECTED_ENDPOINTS = {
     ("/knowledge/{document_id}/index", "post"),
     ("/knowledge/chunks/{chunk_id}", "get"),
     ("/evaluation/latest", "get"),
+    ("/integrations/tickets", "post"),
+    ("/integrations/tickets/{ticket_id}/process", "post"),
 }
 
 
@@ -31,7 +33,8 @@ def test_docs_and_openapi_are_served(client):
     assert {"TicketCreate", "TicketRead", "TicketListResponse", "TicketStats", "StatusUpdate", "AuditEventRead",
         "KnowledgeDocumentCreate", "KnowledgeDocumentRead", "KnowledgeDocumentSummary", "KnowledgeDocumentUpdate",
         "KnowledgeSearchRequest", "KnowledgeSearchResponse", "RetrievedChunkRead", "IndexResultRead",
-        "KnowledgeChunkRead", "EvaluationReport"} <= set(
+        "KnowledgeChunkRead", "EvaluationReport", "IntegrationTicketCreate", "IntegrationIntakeResponse",
+        "IntegrationProcessResponse"} <= set(
         spec["components"]["schemas"]
     )
 
