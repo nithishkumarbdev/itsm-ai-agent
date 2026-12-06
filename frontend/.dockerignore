@@ -1,0 +1,12 @@
+# Frontend build context (./frontend)
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+*.log
+.vscode/
+.idea/
+.DS_Store
+Dockerfile
+.dockerignore
