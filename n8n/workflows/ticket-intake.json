@@ -1,0 +1,428 @@
+{
+  "name": "ITSM - Ticket Intake",
+  "nodes": [
+    {
+      "id": "c91cbcde-bebc-5dc7-921d-602f2bcee2af",
+      "name": "Receive Ticket Event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "itsm-intake",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "ITSM Webhook Key"
+        }
+      },
+      "webhookId": "e759b138-91c0-5926-960f-9881f27027f8"
+    },
+    {
+      "id": "1095e03f-7dd6-59ca-bb9a-5fdf5fae450e",
+      "name": "Validate and Normalize Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body ?? {};\nconst SOURCES = { web_form: 'web', web: 'web', email: 'email', slack: 'slack' };\nconst text = (v) => (typeof v === 'string' ? v.trim() : '');\nconst errors = [];\nconst eventId = text(body.event_id);\nconst source = SOURCES[text(body.source)];\nconst requester = text(body.requester);\nconst title = text(body.title);\nconst description = text(body.description);\nif (!eventId || eventId.length > 200) errors.push('event_id is required (max 200 characters)');\nif (!source) errors.push('source must be one of: ' + Object.keys(SOURCES).join(', '));\nif (!/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(requester)) errors.push('requester must be an email address');\nif (!title || title.length > 200) errors.push('title is required (max 200 characters)');\nif (!description || description.length > 5000) errors.push('description is required (max 5000 characters)');\n// Only these five mapped fields are ever forwarded. Anything else in the payload is dropped\n// here, and the backend would reject it anyway.\nreturn [{ json: { valid: errors.length === 0, errors, ticket: { event_id: eventId, source, requester, title, description } } }];"
+      }
+    },
+    {
+      "id": "58f9cd61-32f9-5f82-9550-c876df587d64",
+      "name": "Payload Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "50dbbae9-a0b2-5442-8860-57f2ba25bbd7",
+              "leftValue": "={{ $json.valid }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "07e6851a-4dc2-52ed-90bb-31f5c1219202",
+      "name": "Respond 400 Invalid Payload",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        460
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'invalid_payload', errors: $json.errors }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "67043901-1a72-5c89-8492-495c8c7f932a",
+      "name": "Create Ticket (FastAPI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.FASTAPI_BASE_URL || '') + '/integrations/tickets' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.ticket) }}",
+        "options": {
+          "timeout": 15000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "ITSM Integration Key"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "409267d3-dded-5966-89c0-b21978209beb",
+      "name": "Respond 502 Ticket Not Created",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        960,
+        460
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'ticket_not_created', detail: String($json.error?.message ?? 'unknown error').slice(0, 200) }) }}",
+        "options": {
+          "responseCode": 502
+        }
+      }
+    },
+    {
+      "id": "576032c1-61d6-540c-88bd-eba52947f49d",
+      "name": "Duplicate Event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        960,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "69bcbba1-2799-51ef-a5d8-5104d489facd",
+              "leftValue": "={{ $json.duplicate }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "5c51b2be-7549-55ed-bcf7-a6fa0307d15d",
+      "name": "Respond 200 Duplicate Event",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1200,
+        160
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'duplicate_event', ticket_id: $json.ticket.id, ticket_status: $json.ticket.status }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "244c8a8d-bd54-55ef-8760-81baaa52aabc",
+      "name": "Process Ticket (FastAPI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        340
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.FASTAPI_BASE_URL || '') + '/integrations/tickets/' + $json.ticket.id + '/process' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ '{}' }}",
+        "options": {
+          "timeout": 60000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "ITSM Integration Key"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "6f21d1ee-99eb-5124-af4f-3c029ec3ffdf",
+      "name": "Alert Processing Failed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        480
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: 'ITSM AI Agent: ticket ' + $('Create Ticket (FastAPI)').item.json.ticket.id + ' was created but automatic processing failed. Open it in the dashboard: ' + ($env.DASHBOARD_BASE_URL || '') + '/tickets/' + $('Create Ticket (FastAPI)').item.json.ticket.id }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "61eea450-d5fc-5fad-905b-50dc767bf4ca",
+      "name": "Respond 202 Processing Failed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1680,
+        480
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'created_processing_failed', ticket_id: $('Create Ticket (FastAPI)').item.json.ticket.id }) }}",
+        "options": {
+          "responseCode": 202
+        }
+      }
+    },
+    {
+      "id": "a9df56e8-a114-574f-9375-a96f5db2ea2b",
+      "name": "Send Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_NOTIFY_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ticket: (({ id, title, category, priority, assigned_team, status, guardrail_status, suggested_resolution }) => ({ id, title, category, priority, assigned_team, status, guardrail_status, suggested_resolution }))($json.ticket) }) }}",
+        "options": {
+          "timeout": 15000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "ITSM Webhook Key"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "866bc68f-d5e7-5040-80c8-790d65949faa",
+      "name": "Respond 201 Created",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1680,
+        300
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'created', ticket_id: $('Process Ticket (FastAPI)').item.json.ticket.id, ticket_status: $('Process Ticket (FastAPI)').item.json.ticket.status, guardrail_status: $('Process Ticket (FastAPI)').item.json.ticket.guardrail_status, processed: $('Process Ticket (FastAPI)').item.json.processed, notification: $json.error ? 'failed' : 'sent' }) }}",
+        "options": {
+          "responseCode": 201
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Receive Ticket Event": {
+      "main": [
+        [
+          {
+            "node": "Validate and Normalize Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate and Normalize Payload": {
+      "main": [
+        [
+          {
+            "node": "Payload Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Payload Valid?": {
+      "main": [
+        [
+          {
+            "node": "Create Ticket (FastAPI)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Invalid Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Ticket (FastAPI)": {
+      "main": [
+        [
+          {
+            "node": "Duplicate Event?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 502 Ticket Not Created",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Duplicate Event?": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Duplicate Event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Process Ticket (FastAPI)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Ticket (FastAPI)": {
+      "main": [
+        [
+          {
+            "node": "Send Notification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert Processing Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Processing Failed": {
+      "main": [
+        [
+          {
+            "node": "Respond 202 Processing Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Notification": {
+      "main": [
+        [
+          {
+            "node": "Respond 201 Created",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

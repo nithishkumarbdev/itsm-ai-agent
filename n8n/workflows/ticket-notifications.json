@@ -1,0 +1,520 @@
+{
+  "name": "ITSM - Ticket Notifications",
+  "nodes": [
+    {
+      "id": "118c6a05-6e46-5c52-9d4f-040bf3299b3d",
+      "name": "Receive Notification Event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "itsm-notify",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "ITSM Webhook Key"
+        }
+      },
+      "webhookId": "e5d62262-26f9-5920-8f5a-f3517c0b55c1"
+    },
+    {
+      "id": "dcf8b910-777a-53cb-ab42-a82e70351f56",
+      "name": "Event Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "0ff3bb0f-4f46-5675-b2c6-1fad273912e2",
+              "leftValue": "={{ $json.body.ticket.id }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "e2ba622b-c6b4-5e12-acca-922c2ecd7a5b",
+              "leftValue": "={{ $json.body.ticket.status }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "09b94034-ec84-5b4c-99a8-fbcecda27c84",
+      "name": "Respond 400 Invalid Event",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        480,
+        560
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'invalid_event' }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "3562ae9f-46b6-56af-be8c-a411999da589",
+      "name": "Select Notification Type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "b035197f-15e2-56cb-9c44-35736788857b",
+                    "leftValue": "={{ $json.body.ticket.guardrail_status }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "passed"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "passed"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "bd08a192-b11d-548a-914e-3cfe82178a9d",
+                    "leftValue": "={{ $json.body.ticket.guardrail_status }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "requires_human_review"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "review required"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "13783bea-e727-5734-b333-cdf91069b468",
+                    "leftValue": "={{ $json.body.ticket.guardrail_status }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "blocked_restricted_content"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "blocked"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "6e540094-7e5b-5442-be95-22952b0c9475",
+                    "leftValue": "={{ $json.body.ticket.guardrail_status }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "ungrounded"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ungrounded"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "needs attention"
+        }
+      }
+    },
+    {
+      "id": "11b3edfa-28d6-587f-ab7d-c19f069d23be",
+      "name": "Message - Standard",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        760,
+        40
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "7d0c61a4-1af6-53e3-8a56-e524eb9a6d54",
+              "name": "text",
+              "value": "={{ ['ITSM AI Agent - Ticket Update', 'Title: ' + $json.body.ticket.title, 'Ticket: ' + $json.body.ticket.id, 'Category: ' + ($json.body.ticket.category ?? '-'), 'Priority: ' + ($json.body.ticket.priority ?? '-'), 'Assigned team: ' + ($json.body.ticket.assigned_team ?? '-'), 'Status: ' + $json.body.ticket.status, 'Guardrails: PASSED', '', 'AI suggested resolution (a suggestion only, nothing has been applied):', ($json.body.ticket.suggested_resolution ?? 'none'), '', 'Open: ' + ($env.DASHBOARD_BASE_URL || '') + '/tickets/' + $json.body.ticket.id].join('\\n') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8e210da1-d9d1-52fc-82d4-3637c224e479",
+      "name": "Message - Review Required",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        760,
+        180
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f0c1ebfa-640e-593d-a83c-5ca2a72597ca",
+              "name": "text",
+              "value": "={{ ['HUMAN REVIEW REQUIRED - ITSM AI Agent', 'Ticket: ' + $json.body.ticket.id, 'Category: ' + ($json.body.ticket.category ?? '-'), 'Priority: ' + ($json.body.ticket.priority ?? '-'), 'Assigned team: ' + ($json.body.ticket.assigned_team ?? '-'), 'Status: ' + $json.body.ticket.status, 'Guardrails: REVIEW REQUIRED', 'A person must review this ticket. Details are in the dashboard only.', 'Open: ' + ($env.DASHBOARD_BASE_URL || '') + '/tickets/' + $json.body.ticket.id].join('\\n') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "68adae28-9335-5b8f-9248-3d70dec23687",
+      "name": "Message - Blocked",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        760,
+        320
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "bd52fe0e-091e-5139-812f-05acb9c4cd84",
+              "name": "text",
+              "value": "={{ ['ATTENTION - guardrails blocked an AI-generated resolution', 'Ticket: ' + $json.body.ticket.id, 'Category: ' + ($json.body.ticket.category ?? '-'), 'Priority: ' + ($json.body.ticket.priority ?? '-'), 'Assigned team: ' + ($json.body.ticket.assigned_team ?? '-'), 'Status: ' + $json.body.ticket.status, 'Guardrails: BLOCKED (the unsafe suggestion was discarded)', 'Open: ' + ($env.DASHBOARD_BASE_URL || '') + '/tickets/' + $json.body.ticket.id].join('\\n') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4d832700-bb90-5a81-b749-332c003131c6",
+      "name": "Message - Ungrounded",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        760,
+        460
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "acb99182-c238-5184-b3dc-5b26f6235371",
+              "name": "text",
+              "value": "={{ ['ITSM AI Agent - Ticket Update', 'Title: ' + $json.body.ticket.title, 'Ticket: ' + $json.body.ticket.id, 'Category: ' + ($json.body.ticket.category ?? '-'), 'Priority: ' + ($json.body.ticket.priority ?? '-'), 'Assigned team: ' + ($json.body.ticket.assigned_team ?? '-'), 'Status: ' + $json.body.ticket.status, 'Guardrails: UNGROUNDED (no supporting knowledge, so no suggestion was made)', 'Open: ' + ($env.DASHBOARD_BASE_URL || '') + '/tickets/' + $json.body.ticket.id].join('\\n') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "dac11184-61d6-5b2b-abab-9b587569eddf",
+      "name": "Message - Needs Attention",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        760,
+        600
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "294f1315-e14f-592f-9b0a-3cac0ea92111",
+              "name": "text",
+              "value": "={{ ['ATTENTION - ITSM AI Agent could not finish processing a ticket', 'Ticket: ' + $json.body.ticket.id, 'Category: ' + ($json.body.ticket.category ?? '-'), 'Priority: ' + ($json.body.ticket.priority ?? '-'), 'Assigned team: ' + ($json.body.ticket.assigned_team ?? '-'), 'Status: ' + $json.body.ticket.status, 'Guardrails: NOT CHECKED', 'Open: ' + ($env.DASHBOARD_BASE_URL || '') + '/tickets/' + $json.body.ticket.id].join('\\n') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "6e87de26-1d39-5217-a013-6448c5121c62",
+      "name": "Send Slack Message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1040,
+        320
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.text }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "1ecac4fc-c616-51d8-b39f-9c16ddc1be9b",
+      "name": "Respond 200 Sent",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1300,
+        240
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'sent' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "e69aa71d-19ff-5d80-8bda-19c316989441",
+      "name": "Respond 502 Slack Failed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1300,
+        420
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'notification_failed' }) }}",
+        "options": {
+          "responseCode": 502
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Receive Notification Event": {
+      "main": [
+        [
+          {
+            "node": "Event Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Event Valid?": {
+      "main": [
+        [
+          {
+            "node": "Select Notification Type",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Invalid Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select Notification Type": {
+      "main": [
+        [
+          {
+            "node": "Message - Standard",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Message - Review Required",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Message - Blocked",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Message - Ungrounded",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Message - Needs Attention",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Message - Standard": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Message - Review Required": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Message - Blocked": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Message - Ungrounded": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Message - Needs Attention": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Slack Message": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 502 Slack Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
