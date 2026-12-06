@@ -19,3 +19,8 @@ htmlcov/
 .DS_Store
 # Generated evaluation reports (see scripts/run_evaluation.py)
 evaluation/reports/*.json
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
