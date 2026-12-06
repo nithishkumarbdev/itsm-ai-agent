@@ -3,14 +3,8 @@
 AI automation for internal IT support (ITSM): ticket triage, RAG-grounded resolution,
 deterministic rules and guardrails, human escalation, and a full audit trail.
 
-**Status: Phase 10 (evaluation & reliability).** Tickets are stored in PostgreSQL, move through
-a controlled lifecycle, every important change is audited, and `POST /tickets/{id}/process`
-classifies, routes, retrieves, suggests a resolution, and checks guardrails. A small internal
-tool layer exists (`app/tools/`) but nothing calls it yet. A new, separate evaluation framework
-(`app/evaluation/`) now runs a representative dataset of tickets through the real pipeline and
-reports measured accuracy, retrieval recall, guardrail safety and tool-policy correctness --
-this is **reliability measurement**, not a new product feature; it changes nothing about how a
-ticket is processed.
+**Status: Phase 12 (n8n integration).** Beside the dashboard, external events can now create and
+process tickets through n8n and the key-protected `/integrations` endpoints; see `n8n/README.md`.
 This README will be expanded as phases are completed.
 
 ## Setup
@@ -406,6 +400,58 @@ failure, a normalized stage (`CLASSIFICATION_ERROR`, `ROUTING_ERROR`, `RETRIEVAL
 specific reason -- never full prompts or hidden reasoning. `--json-out` writes the full
 structured result for every case, not just the summary.
 
+## Dashboard
+
+An internal operator interface (React + TypeScript + Vite) in `frontend/`. It shows what the
+pipeline decided for each ticket; the backend remains the source of truth and the dashboard never
+makes a decision itself.
+
+    Dashboard (browser)  ->  FastAPI backend  ->  AI automation pipeline
+
+Run it (backend already running on port 8000):
+
+    cd frontend
+    npm install
+    cp .env.example .env.local     # only needed if the backend is not at http://localhost:8000
+    npm run dev                    # http://localhost:5173
+    npm test
+
+**Configuration.** `VITE_API_BASE_URL` is the only setting. Vite bakes it into the public browser
+bundle, so never put a secret in it. On the backend, `FRONTEND_ORIGIN` (default
+`http://localhost:5173`) is the single origin allowed by CORS.
+
+**Pages.** Overview (counts from `GET /tickets/stats` plus recent tickets), Tickets (server-side
+filter, title search, sort and pagination), Ticket Detail (request, classification, routing,
+retrieved knowledge with on-demand section text, AI suggested resolution, guardrails, executed
+actions, audit timeline), Knowledge Base (list, activate/deactivate), Evaluation (the last report
+written by `python -m scripts.run_evaluation`; nothing is computed in the browser).
+
+**Operator actions.** Process ticket, Escalate, Mark resolved, Close. Each is a request to the
+backend, which validates it against the lifecycle; a refused move is shown with the backend's own
+reason, and the ticket and audit trail are refetched after every action. There is no way to skip
+guardrails or force a resolution from the UI.
+
+**Backend additions for the dashboard.** `GET /tickets` filters (status, priority, category,
+assigned_team, guardrail_status), `q` title search, `sort_by`/`sort_dir`, and now returns
+`{items, total, limit, offset}` instead of a bare list. New: `GET /tickets/stats`,
+`GET /knowledge/chunks/{id}`, `GET /evaluation/latest`.
+
+**Limits to know.** There is no authentication: this is an internal development interface, not a
+production-secured one. The overview shows no automation rate, because no phase measures one yet.
+Tickets store references to retrieved chunks, not their text, so a source's text is fetched on
+demand and may no longer exist if its document was re-indexed. `frontend/src/types/api.ts` mirrors
+the backend schemas by hand and must be updated when they change.
+
+## n8n integration
+
+n8n receives external events, checks and maps them, and calls two key-protected endpoints:
+`POST /integrations/tickets` (creates a ticket at most once per `(source, event_id)`; a repeat
+returns the existing ticket with `duplicate: true`) and `POST /integrations/tickets/{id}/process`
+(runs the existing processing only for a `new` ticket). Both need the `X-Integration-Key` header
+matching `INTEGRATION_API_KEY`; with no key configured they refuse everything. Classification,
+routing, retrieval, resolution and guardrails stay in FastAPI. Setup, the payload contract,
+credentials and limits are in `n8n/README.md`.
+
 ## Upgrading an existing database
 
 Phase 3 added one column, `tickets.classification_reason`. Phases 4 and 5 add none: Phase 5 only adds a new table, `knowledge_documents`, which `create_all` creates by itself. `create_all` does not alter existing
@@ -413,6 +459,11 @@ tables, so on a database created in an earlier phase run this once (or drop and 
 dev database):
 
     psql itsm -c "ALTER TABLE tickets ADD COLUMN IF NOT EXISTS classification_reason TEXT;"
+
+Phase 12 added `tickets.external_event_id` and a uniqueness rule on `(source, external_event_id)`:
+
+    psql itsm -c "ALTER TABLE tickets ADD COLUMN IF NOT EXISTS external_event_id VARCHAR(200);"
+    psql itsm -c "ALTER TABLE tickets ADD CONSTRAINT uq_tickets_source_external_event UNIQUE (source, external_event_id);"
 
 This is the point where Alembic migrations start to make sense; we will add them before deploying.
 
