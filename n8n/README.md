@@ -27,7 +27,7 @@ External event -> n8n webhook -> FastAPI /integrations/* -> existing ITSM pipeli
 
 ## Running n8n
 
-Any n8n instance works. To try it locally (Docker for the whole project comes in Phase 13):
+Any n8n instance works. The project's `compose.yaml` runs one with the right settings (see the main README, "Docker & Local Setup"). To try n8n alone instead:
 
 ```
 npx n8n
