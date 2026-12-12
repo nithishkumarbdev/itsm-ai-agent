@@ -17,6 +17,8 @@ htmlcov/
 
 # Built from their own context / not needed by the backend image
 frontend/
+infra/
+deploy/
 README.md
 compose.yaml
 Dockerfile
