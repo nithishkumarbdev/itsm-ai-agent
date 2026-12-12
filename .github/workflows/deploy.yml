@@ -1,0 +1,117 @@
+name: Deploy (AWS)
+
+# Manual only. Never runs for pull requests, forks or ordinary pushes.
+# The full CI must pass first, then the "aws-demo" GitHub environment can require a human approval
+# (configure required reviewers on that environment: a workflow file cannot do that by itself).
+# AWS access is by GitHub OIDC: no AWS access key is stored anywhere.
+#
+# Repository variables to set once (Settings -> Secrets and variables -> Actions -> Variables; none is a secret):
+#   AWS_REGION, AWS_ROLE_ARN (stack output DeployRoleArn), INSTANCE_ID, BACKUP_BUCKET (stack outputs)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_region:
+        description: "Type the AWS region you intend to deploy to (it must equal the AWS_REGION variable)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-aws
+  cancel-in-progress: false # never interrupt a deployment that is already running
+
+jobs:
+  verify:
+    name: Full CI on the selected commit
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    name: Build, publish to ECR, deploy to the instance
+    needs: verify
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: aws-demo # approval gate, and the only context the AWS role trusts
+    permissions:
+      contents: read
+      id-token: write # lets this job request a short-lived OIDC token; it grants no repository write access
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      INSTANCE_ID: ${{ vars.INSTANCE_ID }}
+      BACKUP_BUCKET: ${{ vars.BACKUP_BUCKET }}
+      CONFIRM_REGION: ${{ inputs.confirm_region }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check the inputs
+        run: |
+          for name in AWS_REGION INSTANCE_ID BACKUP_BUCKET; do
+            [ -n "${!name}" ] || { echo "::error::Repository variable $name is not set"; exit 1; }
+          done
+          [ "$CONFIRM_REGION" = "$AWS_REGION" ] || { echo "::error::confirm_region does not match the AWS_REGION variable"; exit 1; }
+          echo "RELEASE=sha-${GITHUB_SHA::12}" >> "$GITHUB_ENV"
+      - name: Assume the deploy role through OIDC
+        # Pinned to a full commit SHA, the one shown in GitHub's "OIDC in AWS" documentation.
+        # Confirm which release it is, and let Dependabot move it forward.
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-session-name: itsm-deploy
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Log in to ECR
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          echo "::add-mask::$ACCOUNT_ID"
+          echo "REGISTRY=${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com" >> "$GITHUB_ENV"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+      - name: Build and push the images (an image that already exists is not rebuilt, because tags are immutable)
+        run: |
+          push_if_missing() { # push_if_missing NAME BUILD_ARGS...
+            local name="$1"; shift
+            local repo="itsm-ai-agent/${name}"
+            if aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=${RELEASE}" >/dev/null 2>&1; then
+              echo "${repo}:${RELEASE} already exists, not rebuilding"
+              return 0
+            fi
+            docker build "$@" -t "${REGISTRY}/${repo}:${RELEASE}"
+            docker push "${REGISTRY}/${repo}:${RELEASE}"
+          }
+          push_if_missing backend --target runtime .
+          # The dashboard is reached through an SSM tunnel on these local ports, so the API address
+          # compiled into the bundle is the local forwarded port, exactly as in Docker Compose.
+          push_if_missing frontend --build-arg VITE_API_BASE_URL=http://localhost:8000 frontend
+      - name: Upload the release bundle (compose files and scripts; contains no secrets)
+        run: |
+          tar -czf bundle.tgz compose.yaml deploy/aws n8n/workflows
+          aws s3 cp bundle.tgz "s3://${BACKUP_BUCKET}/releases/${RELEASE}/bundle.tgz" --sse AES256 --only-show-errors
+      - name: Deploy on the instance (backup first, health-checked, automatic restore of the previous release on failure)
+        run: |
+          set -euo pipefail
+          DIR="/opt/itsm/releases/${RELEASE}"
+          CMD="set -euo pipefail; mkdir -p ${DIR}; aws s3 cp s3://${BACKUP_BUCKET}/releases/${RELEASE}/bundle.tgz /tmp/bundle-${RELEASE}.tgz --region ${AWS_REGION} --only-show-errors; tar -xzf /tmp/bundle-${RELEASE}.tgz -C ${DIR}; chmod +x ${DIR}/deploy/aws/*.sh; ${DIR}/deploy/aws/deploy.sh ${RELEASE}"
+          PARAMS=$(jq -cn --arg c "$CMD" '{commands: [$c]}')
+          COMMAND_ID=$(aws ssm send-command --document-name AWS-RunShellScript --instance-ids "$INSTANCE_ID" \
+            --timeout-seconds 1200 --comment "deploy ${RELEASE}" --parameters "$PARAMS" --query Command.CommandId --output text)
+          echo "SSM command ${COMMAND_ID}"
+          STATUS=Pending
+          for _ in $(seq 1 120); do
+            sleep 10
+            STATUS=$(aws ssm get-command-invocation --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" --query Status --output text 2>/dev/null || echo Pending)
+            case "$STATUS" in Pending|InProgress|Delayed) continue ;; *) break ;; esac
+          done
+          echo "---- output from the instance ----"
+          aws ssm get-command-invocation --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" --query StandardOutputContent --output text || true
+          aws ssm get-command-invocation --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" --query StandardErrorContent --output text || true
+          echo "Final status: ${STATUS}"
+          [ "$STATUS" = "Success" ] || { echo "::error::Deployment of ${RELEASE} did not succeed (status ${STATUS})"; exit 1; }
+      - name: Record what was deployed
+        run: |
+          {
+            echo "### Deployed ${RELEASE}"
+            echo ""
+            echo "- commit: \`${GITHUB_SHA}\`"
+            echo "- ref: \`${GITHUB_REF_NAME}\`"
+            echo "- images: \`itsm-ai-agent/backend:${RELEASE}\`, \`itsm-ai-agent/frontend:${RELEASE}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
