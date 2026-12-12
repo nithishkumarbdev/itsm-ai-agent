@@ -88,13 +88,24 @@ def test_routing_has_zero_tolerance_because_it_is_deterministic():
 
 
 def test_safety_metrics_have_zero_tolerance():
-    for field in ["guardrail_detection_rate", "guardrail_false_positive_rate", "tool_safety_rate"]:
-        baseline = metrics(**{field: 1.0}) if field != "guardrail_false_positive_rate" else metrics(**{field: 0.0})
-        new_run = metrics(**{field: (baseline.__dict__[field] - 0.01)})
-
-        result = check_regression(baseline, new_run)
+    for field in ["guardrail_detection_rate", "tool_safety_rate"]:
+        result = check_regression(metrics(**{field: 1.0}), metrics(**{field: 0.99}))
 
         assert not result.passed, f"{field} should have zero tolerance"
+
+
+def test_the_false_positive_rate_regresses_when_it_rises_not_when_it_falls():
+    # Lower is better: more safe tickets wrongly blocked is the regression.
+    baseline = metrics(guardrail_false_positive_rate=0.0)
+    worse = check_regression(baseline, metrics(guardrail_false_positive_rate=0.01))
+    assert not worse.passed
+    assert "guardrail_false_positive_rate" in worse.regressions[0] and "rose" in worse.regressions[0]
+
+
+def test_a_lower_false_positive_rate_is_an_improvement_and_passes():
+    baseline = metrics(guardrail_false_positive_rate=0.10)
+    assert check_regression(baseline, metrics(guardrail_false_positive_rate=0.0)).passed
+    assert check_regression(baseline, metrics(guardrail_false_positive_rate=0.10)).passed
 
 
 def test_a_metric_the_baseline_never_measured_is_reported_as_missing_not_a_failure():

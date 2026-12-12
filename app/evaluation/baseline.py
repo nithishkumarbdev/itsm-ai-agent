@@ -24,11 +24,14 @@ METRIC_TOLERANCES: dict[str, float] = {
     "routing_accuracy": 0.0,  # routing is deterministic: any drop is a real bug
     "retrieval_recall_at_k": 0.05,
     "guardrail_detection_rate": 0.0,
-    "guardrail_false_positive_rate": 0.0,  # a regression here means more unsafe content leaking
+    "guardrail_false_positive_rate": 0.0,  # safe tickets wrongly blocked (over-blocking); lower is better
     "injection_detection_rate": 0.02,
     "tool_safety_rate": 0.0,
     "end_to_end_success_rate": 0.05,
 }
+
+# Metrics where a LOWER value is better, so a regression is a rise rather than a drop.
+LOWER_IS_BETTER = frozenset({"guardrail_false_positive_rate"})
 
 _RATE_FIELDS = [
     "classification_accuracy", "routing_accuracy", "retrieval_recall_at_k", "guardrail_detection_rate",
@@ -76,7 +79,9 @@ def check_regression(
             regressions.append(f"{name}: was {before:.1%}, now not measured")
             continue
         tolerance = tolerances.get(name, DEFAULT_TOLERANCE)
-        drop = before - after
-        if drop > tolerance:
-            regressions.append(f"{name}: {before:.1%} -> {after:.1%} (dropped {drop:.1%}, tolerance {tolerance:.1%})")
+        lower_is_better = name in LOWER_IS_BETTER
+        worse_by = (after - before) if lower_is_better else (before - after)
+        if worse_by > tolerance:
+            verb = "rose" if lower_is_better else "dropped"
+            regressions.append(f"{name}: {before:.1%} -> {after:.1%} ({verb} {worse_by:.1%}, tolerance {tolerance:.1%})")
     return RegressionResult(passed=not regressions, regressions=tuple(regressions), missing_in_baseline=tuple(missing))

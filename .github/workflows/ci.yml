@@ -1,0 +1,264 @@
+name: CI
+
+# One workflow, six independent jobs, one final gate ("CI result") to mark as the required check.
+# No repository secrets are used. Pull requests from forks run with the default read-only token.
+# `pull_request_target` is deliberately not used: it would run untrusted code with privileges.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      save_baseline:
+        description: "Evaluation job: also save a deterministic baseline and upload it as an artifact (commit it by hand)"
+        type: boolean
+        default: false
+  workflow_call: # used by release.yml so a tag is verified by exactly the same checks
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Superseded pull-request runs are cancelled; runs on main or from a release are never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.12" # same as the backend Dockerfile
+  NODE_VERSION: "22" # same as the frontend Dockerfile
+
+jobs:
+  backend:
+    name: Backend tests (PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine # same major version as compose.yaml; no pgvector is used
+        env:
+          # Throwaway credentials of a container that only exists for this job and listens on
+          # the runner's localhost. Not a secret. The name must end in _test (tests/conftest.py).
+          POSTGRES_USER: itsm
+          POSTGRES_PASSWORD: ci_only_not_a_secret
+          POSTGRES_DB: itsm_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U itsm -d itsm_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql+psycopg://itsm:ci_only_not_a_secret@localhost:5432/itsm_test
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Run the test suite
+        # The suite uses a mock LLM and a mock embedder: no API key and no network call to an AI provider.
+        run: pytest --junitxml=pytest-report.xml
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-test-report
+          path: pytest-report.xml
+          retention-days: 14
+          if-no-files-found: warn
+
+  frontend:
+    name: Frontend (types, tests, production build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          # No `cache: npm` yet: it needs frontend/package-lock.json, which is not committed.
+          # Add `cache: npm` and `cache-dependency-path: frontend/package-lock.json` once it is.
+      - name: Install dependencies
+        shell: bash
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            echo "::warning title=No package-lock.json::Falling back to 'npm install', which is NOT reproducible. Run 'npm install' in frontend/ once and commit package-lock.json."
+            npm install
+          fi
+      - name: Type check
+        run: npx tsc -b
+      - name: Tests
+        run: npm test
+      - name: Production build
+        run: npm run build
+
+  evaluation:
+    name: AI evaluation (deterministic)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: itsm
+          POSTGRES_PASSWORD: ci_only_not_a_secret # throwaway, see the backend job
+          POSTGRES_DB: itsm
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U itsm -d itsm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # The evaluation creates real (throwaway) tickets in this database, as scripts/run_evaluation.py documents.
+      DATABASE_URL: postgresql+psycopg://itsm:ci_only_not_a_secret@localhost:5432/itsm
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run the evaluation and the regression gate
+        shell: bash # explicit bash enables pipefail, so a failing runner cannot be hidden by `tee`
+        env:
+          BASELINE: evaluation/baselines/v1-deterministic.json
+        run: |
+          mkdir -p eval-out
+          args=(--mode deterministic --json-out eval-out/evaluation-report.json)
+          if [ -f "$BASELINE" ]; then
+            args+=(--check-regression "$BASELINE")
+          else
+            echo "::warning title=No evaluation baseline::$BASELINE is not committed, so NO regression gate is active: this run only proves the pipeline completes. See the README (GitHub Actions CI/CD) for how to create one."
+          fi
+          python -m scripts.run_evaluation "${args[@]}" | tee eval-out/evaluation-report.txt
+      - name: Save a baseline (manual runs only)
+        if: github.event_name == 'workflow_dispatch' && inputs.save_baseline
+        run: python -m scripts.run_evaluation --mode deterministic --save-baseline
+      - name: Upload evaluation report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: evaluation-report
+          path: |
+            eval-out/evaluation-report.json
+            eval-out/evaluation-report.txt
+            evaluation/baselines/*.json
+          retention-days: 30
+          if-no-files-found: warn
+
+  n8n:
+    name: n8n workflow export validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install pytest
+        run: pip install "pytest>=8.0,<9.0"
+      - name: Validate the exported workflow files
+        # Static checks only (valid JSON, connected graph, no secrets or credential ids, ...).
+        # This does NOT execute a workflow: that needs a live n8n (see n8n/README.md).
+        # --noconftest: these tests need neither the application nor a database.
+        run: pytest --noconftest tests/test_n8n_workflows.py
+
+  docker:
+    name: Docker (Compose config, image builds, smoke test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Create throwaway secrets for this run
+        # Random per run, masked in the logs, never written to a file. Compose requires both values.
+        run: |
+          for name in POSTGRES_PASSWORD N8N_ENCRYPTION_KEY; do
+            value=$(openssl rand -hex 24)
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
+      - name: Validate the Compose file
+        run: docker compose config --quiet
+      - name: Build the application images
+        run: docker compose build
+      - name: Show image sizes
+        run: docker image ls --filter "reference=itsm-ai-agent-*"
+      - name: Check that no .env file is inside the images
+        run: |
+          docker run --rm --entrypoint sh itsm-ai-agent-backend:local -c 'test ! -e /app/.env'
+          docker run --rm --entrypoint sh itsm-ai-agent-frontend:local -c 'test ! -e /usr/share/nginx/html/.env'
+      - name: Start the stack and wait until every service is healthy
+        run: docker compose up -d --wait --wait-timeout 300
+      - name: Smoke test (health, n8n to backend, create a ticket, persistence across stop/start)
+        # No LLM or embedding key is configured: creating a ticket does not call either.
+        run: bash scripts/verify_docker.sh --restart
+      - name: Show service state and logs
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color --tail=200
+      - name: Stop the stack
+        if: always()
+        # `-v` is acceptable ONLY here: the runner and its throwaway volumes are discarded anyway.
+        run: docker compose down -v
+
+  security:
+    name: Security checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Scan the repository for committed secrets
+        run: python scripts/scan_secrets.py
+      - name: Audit Python dependencies (runtime requirements)
+        run: |
+          pip install pip-audit
+          pip-audit -r requirements.txt
+      - name: Audit frontend dependencies that ship to users (high and critical only)
+        working-directory: frontend
+        shell: bash
+        run: |
+          if [ ! -f package-lock.json ]; then
+            echo "::warning title=No package-lock.json::Auditing a lock file generated just now from the version ranges in package.json."
+            npm install --package-lock-only --ignore-scripts
+          fi
+          npm audit --omit=dev --audit-level=high
+
+  result:
+    name: CI result
+    # The one check to require in branch protection. It fails if any job above failed, was
+    # cancelled or was skipped, so a green result means every stage actually passed.
+    if: always()
+    needs: [backend, frontend, evaluation, n8n, docker, security]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != "success" ]; then
+              echo "::error::At least one CI job did not succeed."
+              exit 1
+            fi
+          done

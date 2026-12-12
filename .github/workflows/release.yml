@@ -1,0 +1,77 @@
+name: Release
+
+# A version tag (vMAJOR.MINOR.PATCH) first runs the complete CI, and only then publishes the
+# backend image to GitHub Container Registry. Nothing is deployed anywhere: Phase 15 (AWS) is separate.
+#
+#   git tag v1.0.0 && git push origin v1.0.0
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false # never interrupt a release that is already publishing
+
+jobs:
+  verify:
+    name: Verify the tagged commit with the full CI
+    uses: ./.github/workflows/ci.yml
+
+  publish-backend-image:
+    name: Publish backend image to GHCR
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # the only job in this repository that can write packages
+    env:
+      TAG: ${{ github.ref_name }} # passed through the environment, never pasted into a script
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # needed to check that the tag is on main
+      - name: Check the tag name and that the commit is on main
+        run: |
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Tag '$TAG' is not of the form vMAJOR.MINOR.PATCH"; exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::The tagged commit is not on main. Merge it first, then tag main."; exit 1
+          fi
+      - name: Build the image
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}/backend"   # registry names must be lower case
+          docker build --target runtime \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.version=${TAG}" \
+            -t "${IMAGE}:${TAG}" -t "${IMAGE}:sha-${GITHUB_SHA::12}" .
+          echo "IMAGE=${IMAGE}" >> "$GITHUB_ENV"
+      - name: Check that the image starts its application code
+        # Importing the app does not connect to a database (the engine connects lazily).
+        run: |
+          docker run --rm -e DATABASE_URL=postgresql+psycopg://x:x@localhost/x \
+            "${IMAGE}:${TAG}" python -c "import app.main"
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Push the image (version tag and commit tag; there is deliberately no "latest")
+        run: |
+          docker push "${IMAGE}:${TAG}"
+          docker push "${IMAGE}:sha-${GITHUB_SHA::12}"
+      - name: Record the published image
+        run: |
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE}:${TAG}")
+          {
+            echo "### Published backend image"
+            echo ""
+            echo "- \`${IMAGE}:${TAG}\`"
+            echo "- \`${IMAGE}:sha-${GITHUB_SHA::12}\`"
+            echo "- digest: \`${digest}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
