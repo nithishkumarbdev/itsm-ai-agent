@@ -1,0 +1,49 @@
+# AWS overrides for the Phase 13 compose.yaml. Used ONLY on the EC2 instance:
+#   docker compose -f compose.yaml -f deploy/aws/compose.aws.yaml --env-file /opt/itsm/.env ...
+# What changes versus local use: images come from ECR (immutable tags, no build on the host), the two
+# data directories live on the separate encrypted data disk, and logs go to CloudWatch Logs.
+# Ports stay bound to 127.0.0.1 on the instance: nothing is reachable except through an SSM tunnel.
+
+services:
+  backend:
+    build: !reset null
+    image: ${ECR_REGISTRY:?}/itsm-ai-agent/backend:${IMAGE_TAG:?}
+    pull_policy: always
+    logging: &logging
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:?}
+        awslogs-group: /itsm-ai-agent/backend
+        awslogs-stream: ${IMAGE_TAG:?}
+  frontend:
+    build: !reset null
+    image: ${ECR_REGISTRY:?}/itsm-ai-agent/frontend:${IMAGE_TAG:?}
+    pull_policy: always
+    logging:
+      <<: *logging
+      options:
+        awslogs-region: ${AWS_REGION:?}
+        awslogs-group: /itsm-ai-agent/frontend
+        awslogs-stream: ${IMAGE_TAG:?}
+  database:
+    logging:
+      <<: *logging
+      options:
+        awslogs-region: ${AWS_REGION:?}
+        awslogs-group: /itsm-ai-agent/database
+        awslogs-stream: ${IMAGE_TAG:?}
+  n8n:
+    logging:
+      <<: *logging
+      options:
+        awslogs-region: ${AWS_REGION:?}
+        awslogs-group: /itsm-ai-agent/n8n
+        awslogs-stream: ${IMAGE_TAG:?}
+
+volumes:
+  postgres_data:
+    driver: local
+    driver_opts: {type: none, o: bind, device: /data/postgres}
+  n8n_data:
+    driver: local
+    driver_opts: {type: none, o: bind, device: /data/n8n}
