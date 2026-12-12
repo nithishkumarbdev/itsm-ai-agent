@@ -1,0 +1,519 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  ITSM AI Agent - one EC2 instance running the Phase 13 Docker Compose stack, reachable only
+  through AWS Systems Manager (no inbound ports, no public listener). NOT YET APPLIED.
+
+# What this creates (and nothing else): a small VPC, one instance, one encrypted data volume with
+# daily snapshots, two ECR repositories, one private S3 bucket, four log groups, three alarms, the
+# IAM roles for the instance and for GitHub Actions (OIDC), and optionally a monthly budget.
+# It deliberately has NO load balancer, NAT gateway, RDS, ECS, Elastic IP or secret store resources.
+#
+# Preview before applying (nothing is changed by --no-execute-changeset):
+#   aws cloudformation deploy --stack-name itsm-ai-agent --template-file infra/aws/itsm-stack.yaml \
+#     --capabilities CAPABILITY_IAM --no-execute-changeset --parameter-overrides ...
+# Secrets are NOT created here. They live in SSM Parameter Store (see the README).
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: itsm-ai-agent
+    AllowedPattern: "^[a-z][a-z0-9-]{2,30}$"
+  AmiId:
+    Type: AWS::EC2::Image::Id
+    Description: >-
+      Amazon Linux 2023 x86_64 AMI id for this region. Passed in explicitly (not resolved by CloudFormation)
+      so a later stack update can never silently replace the instance with a newer image. Get it with:
+      aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 --query Parameter.Value --output text
+  InstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues: [t3.small, t3.medium, t3.large]
+  RootVolumeGiB:
+    Type: Number
+    Default: 20
+    MinValue: 16
+    MaxValue: 100
+  DataVolumeGiB:
+    Type: Number
+    Default: 20
+    MinValue: 10
+    MaxValue: 500
+    Description: Holds PostgreSQL and n8n data. It is retained (snapshotted) if the stack is deleted.
+  LogRetentionDays:
+    Type: Number
+    Default: 30
+    AllowedValues: [7, 14, 30, 60, 90]
+  BackupRetentionDays:
+    Type: Number
+    Default: 30
+    MinValue: 7
+    MaxValue: 365
+  GitHubRepository:
+    Type: String
+    AllowedPattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    Description: OWNER/REPO allowed to deploy (for example your-user/itsm-ai-agent).
+  GitHubEnvironment:
+    Type: String
+    Default: aws-demo
+    Description: Only workflow jobs running in this GitHub environment can assume the deploy role.
+  CreateGitHubOidcProvider:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Description: >-
+      "true" if this account has no GitHub OIDC provider yet, "false" if it already has one
+      (an account can have only one, and creating a second fails). No default on purpose.
+  BudgetEmail:
+    Type: String
+    Default: ""
+    Description: Optional. If set, a monthly cost budget emails this address. A budget alerts; it does not stop spending.
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 50
+    MinValue: 5
+  ComposeVersion:
+    Type: String
+    Default: v2.29.7
+    AllowedPattern: "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+    Description: Docker Compose plugin release installed on the instance. Confirm the release exists before first use.
+
+Conditions:
+  CreateOidc: !Equals [!Ref CreateGitHubOidcProvider, "true"]
+  HasBudgetEmail: !Not [!Equals [!Ref BudgetEmail, ""]]
+
+Resources:
+  # ---------------------------------------------------------------- network (all free of charge)
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-vpc"}]
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-igw"}]
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-public"}]
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetRouteAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  InstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: No inbound traffic. Outbound HTTPS only (registries, AWS APIs, AI providers, Slack).
+      VpcId: !Ref Vpc
+      # SecurityGroupIngress is intentionally absent: nothing can connect in. Administration and
+      # dashboard access go through AWS Systems Manager Session Manager.
+      SecurityGroupEgress:
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS out}
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-instance"}]
+
+  # ---------------------------------------------------------------- storage
+  DataVolume:
+    Type: AWS::EC2::Volume
+    DeletionPolicy: Snapshot # deleting the stack keeps a final snapshot of the database disk
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Size: !Ref DataVolumeGiB
+      VolumeType: gp3
+      Encrypted: true
+      Tags:
+        - {Key: Name, Value: !Sub "${ProjectName}-data"}
+        - {Key: Backup, Value: daily}
+
+  DataVolumeAttachment:
+    Type: AWS::EC2::VolumeAttachment
+    Properties:
+      InstanceId: !Ref Instance
+      VolumeId: !Ref DataVolume
+      Device: /dev/sdf
+
+  BackupBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain # database dumps are never deleted by a stack delete
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ObjectOwnership: BucketOwnerEnforced}]
+      LifecycleConfiguration:
+        Rules:
+          - {Id: expire-database-dumps, Status: Enabled, Prefix: backups/, ExpirationInDays: !Ref BackupRetentionDays, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 2}}
+          - {Id: expire-release-bundles, Status: Enabled, Prefix: releases/, ExpirationInDays: 90}
+
+  BackupBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref BackupBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt BackupBucket.Arn, !Sub "${BackupBucket.Arn}/*"]
+            Condition: {Bool: {"aws:SecureTransport": "false"}}
+
+  BackendRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub "${ProjectName}/backend"
+      ImageTagMutability: IMMUTABLE # a release tag can never be overwritten
+      ImageScanningConfiguration: {ScanOnPush: true}
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"keep the last 10 images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}'
+
+  FrontendRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub "${ProjectName}/frontend"
+      ImageTagMutability: IMMUTABLE
+      ImageScanningConfiguration: {ScanOnPush: true}
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"keep the last 10 images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}'
+
+  # ---------------------------------------------------------------- logs (bounded retention)
+  BackendLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/${ProjectName}/backend", RetentionInDays: !Ref LogRetentionDays}
+  FrontendLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/${ProjectName}/frontend", RetentionInDays: !Ref LogRetentionDays}
+  N8nLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/${ProjectName}/n8n", RetentionInDays: !Ref LogRetentionDays}
+  DatabaseLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/${ProjectName}/database", RetentionInDays: !Ref LogRetentionDays}
+
+  # ---------------------------------------------------------------- IAM: the instance
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: "sts:AssumeRole"}
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore # Session Manager and Run Command
+      Policies:
+        - PolicyName: itsm-instance
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadOwnParameters
+                Effect: Allow
+                Action: ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/*"
+              - Sid: EcrLogin
+                Effect: Allow
+                Action: "ecr:GetAuthorizationToken"
+                Resource: "*" # this action does not support resource-level permissions
+              - Sid: EcrPullOwnRepositories
+                Effect: Allow
+                Action: ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"]
+                Resource: [!GetAtt BackendRepository.Arn, !GetAtt FrontendRepository.Arn]
+              - Sid: BackupObjects
+                Effect: Allow
+                Action: ["s3:PutObject", "s3:GetObject"]
+                Resource: !Sub "${BackupBucket.Arn}/*"
+              - Sid: ListBackupBucket
+                Effect: Allow
+                Action: "s3:ListBucket"
+                Resource: !GetAtt BackupBucket.Arn
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action: ["logs:CreateLogStream", "logs:PutLogEvents"]
+                Resource:
+                  - !Sub "${BackendLogs.Arn}:*"
+                  - !Sub "${FrontendLogs.Arn}:*"
+                  - !Sub "${N8nLogs.Arn}:*"
+                  - !Sub "${DatabaseLogs.Arn}:*"
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  # ---------------------------------------------------------------- compute
+  Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfile
+      # "standard" credits: sustained load is throttled instead of billing surprise "unlimited" CPU charges.
+      CreditSpecification: {CPUCredits: standard}
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          SubnetId: !Ref PublicSubnet
+          GroupSet: [!Ref InstanceSecurityGroup]
+          AssociatePublicIpAddress: true # outbound only: the security group admits no inbound traffic
+      MetadataOptions:
+        HttpTokens: required # IMDSv2 only
+        HttpPutResponseHopLimit: 1 # containers cannot reach the instance credentials
+        HttpEndpoint: enabled
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: {VolumeSize: !Ref RootVolumeGiB, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}
+      Tags:
+        - {Key: Name, Value: !Sub "${ProjectName}"}
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+          # ---- Docker and the Compose plugin
+          dnf install -y docker
+          mkdir -p /usr/local/lib/docker/cli-plugins
+          cd /usr/local/lib/docker/cli-plugins
+          curl -fsSLo docker-compose "https://github.com/docker/compose/releases/download/${ComposeVersion}/docker-compose-linux-x86_64"
+          curl -fsSLo docker-compose.sha256 "https://github.com/docker/compose/releases/download/${ComposeVersion}/docker-compose-linux-x86_64.sha256"
+          sha256sum -c docker-compose.sha256   # integrity of the download; fails the boot script if it differs
+          rm docker-compose.sha256
+          chmod 755 docker-compose
+          systemctl enable --now docker
+          # ---- the data disk: format ONLY if it has no filesystem yet (never reformats existing data)
+          ROOT_DISK=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")
+          DATA_DEV=""
+          for i in $(seq 1 60); do
+            DATA_DEV=$(lsblk -dpno NAME,TYPE | awk '$2=="disk"{print $1}' | grep -v "/dev/$ROOT_DISK" | head -n1 || true)
+            [ -n "$DATA_DEV" ] && break
+            sleep 5
+          done
+          [ -n "$DATA_DEV" ] || { echo "data volume did not appear"; exit 1; }
+          if ! blkid "$DATA_DEV" >/dev/null 2>&1; then mkfs -t ext4 "$DATA_DEV"; fi
+          mkdir -p /data
+          echo "UUID=$(blkid -s UUID -o value "$DATA_DEV") /data ext4 defaults,nofail 0 2" >> /etc/fstab
+          mount -a
+          mkdir -p /data/postgres /data/n8n /opt/itsm/releases /etc/itsm
+          chown 1000:1000 /data/n8n
+          # ---- facts the deploy scripts need (no secrets)
+          cat > /etc/itsm/instance.env <<'EOF_ENV'
+          PROJECT=${ProjectName}
+          AWS_REGION=${AWS::Region}
+          BACKUP_BUCKET=${BackupBucket}
+          ECR_REGISTRY=${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com
+          EOF_ENV
+          chmod 644 /etc/itsm/instance.env
+          # ---- nightly database dump (the script arrives with the first deployment)
+          cat > /etc/systemd/system/itsm-backup.service <<'EOF_SVC'
+          [Unit]
+          Description=ITSM database backup to S3
+          [Service]
+          Type=oneshot
+          ExecStart=/opt/itsm/current/deploy/aws/backup.sh nightly
+          EOF_SVC
+          cat > /etc/systemd/system/itsm-backup.timer <<'EOF_TMR'
+          [Unit]
+          Description=Nightly ITSM database backup
+          [Timer]
+          OnCalendar=*-*-* 20:30:00
+          Persistent=true
+          [Install]
+          WantedBy=timers.target
+          EOF_TMR
+          systemctl daemon-reload
+          systemctl enable --now itsm-backup.timer
+
+  # ---------------------------------------------------------------- backups of the whole data disk
+  SnapshotRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: dlm.amazonaws.com}, Action: "sts:AssumeRole"}
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSDataLifecycleManagerServiceRole
+
+  SnapshotPolicy:
+    Type: AWS::DLM::LifecyclePolicy
+    Properties:
+      Description: Daily snapshot of the ITSM data volume, keep 7
+      State: ENABLED
+      ExecutionRoleArn: !GetAtt SnapshotRole.Arn
+      PolicyDetails:
+        ResourceTypes: [VOLUME]
+        TargetTags: [{Key: Backup, Value: daily}]
+        Schedules:
+          - Name: daily
+            CreateRule: {Interval: 24, IntervalUnit: HOURS, Times: ["21:00"]}
+            RetainRule: {Count: 7}
+            CopyTags: true
+
+  # ---------------------------------------------------------------- alarms (no SNS: see README)
+  SystemStatusAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The host hardware failed its system status check. Recover the instance on new hardware.
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed_System
+      Dimensions: [{Name: InstanceId, Value: !Ref Instance}]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Sub "arn:${AWS::Partition}:automate:${AWS::Region}:ec2:recover"]
+
+  InstanceStatusAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The instance itself failed its status check (visible in the console).
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed_Instance
+      Dimensions: [{Name: InstanceId, Value: !Ref Instance}]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+  CpuCreditAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: CPU credits nearly used up; the instance is about to be throttled. Consider a larger type.
+      Namespace: AWS/EC2
+      MetricName: CPUCreditBalance
+      Dimensions: [{Name: InstanceId, Value: !Ref Instance}]
+      Statistic: Minimum
+      Period: 300
+      EvaluationPeriods: 3
+      Threshold: 20
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: notBreaching
+
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Condition: HasBudgetEmail
+    Properties:
+      Budget:
+        BudgetName: !Sub "${ProjectName}-monthly"
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: {Amount: !Ref MonthlyBudgetUsd, Unit: USD}
+      NotificationsWithSubscribers:
+        - Notification: {NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 80, ThresholdType: PERCENTAGE}
+          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref BudgetEmail}]
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE}
+          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref BudgetEmail}]
+
+  # ---------------------------------------------------------------- IAM: GitHub Actions deploys through OIDC
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateOidc
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CreateOidc
+                - !Ref GitHubOidcProvider
+                - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+            Action: "sts:AssumeRoleWithWebIdentity"
+            Condition:
+              StringEquals:
+                "token.actions.githubusercontent.com:aud": sts.amazonaws.com
+                "token.actions.githubusercontent.com:sub": !Sub "repo:${GitHubRepository}:environment:${GitHubEnvironment}"
+      Policies:
+        - PolicyName: itsm-deploy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: EcrLogin
+                Effect: Allow
+                Action: "ecr:GetAuthorizationToken"
+                Resource: "*"
+              - Sid: PushOwnImages
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:InitiateLayerUpload
+                  - ecr:UploadLayerPart
+                  - ecr:CompleteLayerUpload
+                  - ecr:PutImage
+                  - ecr:DescribeImages
+                Resource: [!GetAtt BackendRepository.Arn, !GetAtt FrontendRepository.Arn]
+              - Sid: UploadReleaseBundles
+                Effect: Allow
+                Action: "s3:PutObject"
+                Resource: !Sub "${BackupBucket.Arn}/releases/*"
+              - Sid: RunCommandOnThisInstanceOnly
+                Effect: Allow
+                Action: "ssm:SendCommand"
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Instance}"
+              - Sid: ReadCommandResults
+                Effect: Allow
+                Action: ["ssm:GetCommandInvocation", "ssm:ListCommandInvocations"]
+                Resource: "*" # these actions do not support resource-level permissions
+
+Outputs:
+  InstanceId:
+    Value: !Ref Instance
+  Region:
+    Value: !Ref AWS::Region
+  BackupBucketName:
+    Value: !Ref BackupBucket
+  BackendRepositoryUri:
+    Value: !GetAtt BackendRepository.RepositoryUri
+  FrontendRepositoryUri:
+    Value: !GetAtt FrontendRepository.RepositoryUri
+  DeployRoleArn:
+    Value: !GetAtt DeployRole.Arn
+  OpenDashboard:
+    Description: Forward the dashboard, API and n8n to your own machine (needs the Session Manager plugin).
+    Value: !Sub "aws ssm start-session --region ${AWS::Region} --target ${Instance} --document-name AWS-StartPortForwardingSession --parameters portNumber=3000,localPortNumber=3000   (repeat for 8000 and 5678)"
