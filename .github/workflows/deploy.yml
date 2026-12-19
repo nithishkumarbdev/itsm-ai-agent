@@ -55,7 +55,7 @@ jobs:
       - name: Assume the deploy role through OIDC
         # Pinned to a full commit SHA, the one shown in GitHub's "OIDC in AWS" documentation.
         # Confirm which release it is, and let Dependabot move it forward.
-        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           role-session-name: itsm-deploy
