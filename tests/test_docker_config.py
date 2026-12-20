@@ -20,8 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if not (ROOT / "compose.yaml").exists():
     pytest.skip("Docker files are not part of the test image; run these checks on the host", allow_module_level=True)
 RUNNING_SERVICES = ["database", "backend", "frontend", "n8n"]
-# SLACK_WEBHOOK_URL is a secret (anyone holding it can post to the channel). N8N_NOTIFY_WEBHOOK_URL is
-# n8n's own internal address, protected by its X-Webhook-Key, so it is not matched here.
+# Names that must never be given a literal value in compose.yaml.
 SECRET_WORDS = ("PASSWORD", "KEY", "SECRET", "TOKEN", "SLACK_WEBHOOK")
 
 
@@ -57,7 +56,7 @@ def _env_example() -> dict[str, str]:
 
 
 def test_services_are_the_ones_the_project_needs(compose):
-    assert set(compose["services"]) == set(RUNNING_SERVICES) | {"backend-test"}
+    assert set(compose["services"]) == set(RUNNING_SERVICES) | {"migrate", "backend-test"}
     assert compose["services"]["backend-test"]["profiles"] == ["test"]  # never started by `up`
     for banned in ("redis", "rabbitmq", "worker"):
         assert banned not in compose["services"]
@@ -79,8 +78,13 @@ def test_database_is_not_published_and_every_port_is_loopback_only(compose):
 def test_dependencies_wait_for_health_not_just_start(compose):
     for name, service in compose["services"].items():
         for dependency, spec in service.get("depends_on", {}).items():
-            assert isinstance(spec, dict) and spec.get("condition") == "service_healthy", (name, dependency)
+            # the one-shot migration is not "healthy", it must have COMPLETED successfully
+            expected = "service_completed_successfully" if dependency == "migrate" else "service_healthy"
+            assert isinstance(spec, dict) and spec.get("condition") == expected, (name, dependency)
     assert "database" in compose["services"]["backend"]["depends_on"]
+    assert "migrate" in compose["services"]["backend"]["depends_on"]  # the schema is migrated before the backend starts
+    assert compose["services"]["migrate"]["command"] == ["alembic", "upgrade", "head"]
+    assert compose["services"]["migrate"]["restart"] == "no"  # one run, never looped
     assert "backend" in compose["services"]["frontend"]["depends_on"]
     assert "backend" in compose["services"]["n8n"]["depends_on"]
 
@@ -113,18 +117,23 @@ def test_backend_reaches_the_database_by_service_name(compose):
     assert "localhost" not in url and "127.0.0.1" not in url
 
 
-def test_n8n_reaches_the_backend_by_service_name(compose):
+def test_n8n_reaches_the_backend_by_service_name():
+    """The backend address is written in the workflows (they read no environment variable)."""
+    text = (ROOT / "n8n" / "workflows" / "ticket-intake.json").read_text()
+    assert "http://backend:8000/integrations/tickets" in text
+    assert "localhost:8000" not in text and "127.0.0.1" not in text  # that would be n8n's own container
+
+
+N8N_ALLOWED_ENV = {"GENERIC_TIMEZONE", "TZ", "N8N_ENCRYPTION_KEY", "N8N_HOST", "N8N_PORT", "N8N_PROTOCOL",
+                   "WEBHOOK_URL", "N8N_BLOCK_ENV_ACCESS_IN_NODE"}
+
+
+def test_workflows_cannot_read_the_n8n_environment_and_it_holds_nothing_they_need(compose):
     env = _env(compose["services"]["n8n"])
-    assert env["FASTAPI_BASE_URL"] == "http://backend:8000"
-
-
-def test_n8n_gets_every_variable_its_workflows_read(compose):
-    used = set()
+    assert env["N8N_BLOCK_ENV_ACCESS_IN_NODE"] == "true"  # expressions and Code nodes cannot read the environment
+    assert set(env) <= N8N_ALLOWED_ENV, f"unexpected n8n variables: {sorted(set(env) - N8N_ALLOWED_ENV)}"
     for path in (ROOT / "n8n" / "workflows").glob("*.json"):
-        used |= set(re.findall(r"\$env\.([A-Z][A-Z0-9_]*)", path.read_text()))
-    assert used, "expected the workflows to read environment variables"
-    missing = used - set(_env(compose["services"]["n8n"]))
-    assert not missing, f"workflows read variables that n8n is not given: {sorted(missing)}"
+        assert "$env" not in path.read_text(), f"{path.name} reads the environment"
 
 
 def test_n8n_is_not_given_backend_or_database_secrets(compose):
@@ -164,7 +173,7 @@ def test_every_compose_variable_is_documented_in_env_example(compose):
 
 def test_env_example_holds_no_secret_values():
     values = _env_example()
-    for name in ("POSTGRES_PASSWORD", "N8N_ENCRYPTION_KEY", "SLACK_WEBHOOK_URL", "LLM_API_KEY",
+    for name in ("POSTGRES_PASSWORD", "N8N_ENCRYPTION_KEY", "LLM_API_KEY",
                  "EMBEDDING_API_KEY", "INTEGRATION_API_KEY"):
         assert values[name] == "", f"{name} must be empty in .env.example"
 

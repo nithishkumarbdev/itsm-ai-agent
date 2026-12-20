@@ -53,7 +53,7 @@ def test_vpn_ticket_is_classified_routed_and_matched_to_the_vpn_guide(client, in
 
     assert body["category"] == "vpn"
     assert body["assigned_team"] == "Network"
-    assert body["status"] == "processing"  # not resolved
+    assert body["status"] == "awaiting_human"  # not resolved
     references = body["retrieved_documents"]
     assert references[0]["document_title"] == "VPN Troubleshooting Guide"
     for reference in references:
@@ -106,7 +106,7 @@ def test_generating_a_resolution_never_auto_resolves_or_executes_anything(client
     body = process(client, create()["id"])
 
     assert body["suggested_resolution"]  # a suggestion was legitimately generated ...
-    assert body["status"] == "processing"  # ... but the ticket is never marked resolved by this
+    assert body["status"] == "awaiting_human"  # ... but the ticket is never marked resolved by this
     assert body["auto_resolution_eligible"] is None  # still fully unimplemented
     assert body["guardrail_status"] == "passed"  # grounded, safe, non-security
 
@@ -120,7 +120,7 @@ def test_a_security_ticket_gets_evidence_but_is_only_routed_never_resolved(clien
     assert body["category"] == "security"
     assert body["assigned_team"] == "Security"
     assert body["retrieved_documents"][0]["document_title"] == "Suspected Account Compromise Guide"
-    assert body["status"] == "processing"  # never auto-resolved
+    assert body["status"] == "awaiting_human"  # never auto-resolved
     assert body["suggested_resolution"]  # a suggestion, grounded in the security guide
     assert body["resolution_sources"][0]["document_title"] == "Suspected Account Compromise Guide"
     assert body["auto_resolution_eligible"] is None
@@ -152,9 +152,9 @@ def test_no_relevant_knowledge_is_recorded_as_an_empty_list_not_a_random_guide(c
     event = next(e for e in events if e["event_type"] == "knowledge_retrieved")
     assert event["message"] == "No sufficiently relevant knowledge found"
     assert event["details"]["result_count"] == 0 and event["details"]["top_score"] is None
-    assert body["status"] == "processing"  # no escalation policy yet
+    assert body["status"] == "awaiting_human"  # no escalation policy yet
     assert body["guardrail_status"] == "ungrounded"  # no resolution was attempted: nothing to ground
-    assert events[-1]["event_type"] == "guardrails_checked"
+    assert [e["event_type"] for e in events[-2:]] == ["guardrails_checked", "status_changed"]  # then handed to a person
 
 
 def test_an_empty_index_is_visible_as_zero_candidates(client, llm):
@@ -235,10 +235,9 @@ def test_retrieval_is_not_attempted_when_routing_fails(client, indexed_kb, embed
 # ---------- reprocessing ----------
 
 
-def test_reprocessing_replaces_the_evidence_instead_of_adding_to_it(client, indexed_kb, move_to):
+def test_reprocessing_replaces_the_evidence_instead_of_adding_to_it(client, indexed_kb):
     ticket = create()
-    first = process(client, ticket["id"])["retrieved_documents"]
-    move_to(ticket["id"], "awaiting_human")
+    first = process(client, ticket["id"])["retrieved_documents"]  # a finished run already awaits a person
 
     second = process(client, ticket["id"])["retrieved_documents"]
 
@@ -250,11 +249,10 @@ def test_reprocessing_replaces_the_evidence_instead_of_adding_to_it(client, inde
 
 
 def test_a_failed_reprocess_does_not_leave_old_evidence_next_to_a_new_classification(
-    client, indexed_kb, embedder, move_to, row_of
+    client, indexed_kb, embedder, row_of
 ):
     ticket = create()
     assert process(client, ticket["id"])["retrieved_documents"]  # first run found evidence
-    move_to(ticket["id"], "awaiting_human")
     embedder.fails_with(EmbeddingError("timeout"))
 
     body = process(client, ticket["id"])

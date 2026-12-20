@@ -3,7 +3,6 @@ app.tools.executor.execute_tool), checked against PostgreSQL. Uses the same mock
 fixtures as every other process test, not the deterministic evaluation-mode providers: this
 file tests the RUNNER, not the keyword classifier (see test_evaluation_providers.py for that)."""
 
-import pytest
 
 from app.evaluation.runner import FailureStage, run_case, run_dataset
 from app.evaluation.schema import CaseType, EvaluationCase, ExpectedOutcome, ToolCall

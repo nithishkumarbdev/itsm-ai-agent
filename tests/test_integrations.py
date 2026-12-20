@@ -201,7 +201,7 @@ def test_a_new_ticket_is_processed_by_the_backend(client, indexed_kb, llm):
     body = response.json()
     assert body["processed"] is True
     assert body["ticket"]["category"] == "vpn" and body["ticket"]["assigned_team"] == "Network"
-    assert body["ticket"]["status"] == "processing" and body["ticket"]["guardrail_status"] == "passed"
+    assert body["ticket"]["status"] == "awaiting_human" and body["ticket"]["guardrail_status"] == "passed"
 
 
 def test_processing_twice_does_not_reprocess(client, indexed_kb, llm):

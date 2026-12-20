@@ -256,14 +256,15 @@ def test_compose_override_matches_the_template_and_the_base_file():
     override = _load(ROOT / "deploy" / "aws" / "compose.aws.yaml")
     base = yaml.safe_load((ROOT / "compose.yaml").read_text())
     template = _load(TEMPLATE_PATH)
-    assert set(override["services"]) == {"backend", "frontend", "database", "n8n"} <= set(base["services"])
-    for service in ("backend", "frontend"):
-        assert override["services"][service]["image"].startswith("${ECR_REGISTRY:?}/itsm-ai-agent/" + service)
+    assert set(override["services"]) == {"backend", "migrate", "frontend", "database", "n8n"} <= set(base["services"])
+    for service in ("backend", "migrate", "frontend"):
+        assert override["services"][service]["image"].startswith("${ECR_REGISTRY:?}/itsm-ai-agent/" + ("backend" if service == "migrate" else service))
         assert override["services"][service]["pull_policy"] == "always"
         assert override["services"][service]["build"] == {"Fn::reset": "null"}  # Compose `!reset null`: no build on the host
     default_project = template["Parameters"]["ProjectName"]["Default"]
     groups = {s: v["logging"]["options"]["awslogs-group"] for s, v in override["services"].items()}
-    assert groups == {s: f"/{default_project}/{s}" for s in groups}
+    expected_group = {s: f"/{default_project}/{'backend' if s == 'migrate' else s}" for s in groups}  # the migration logs to the backend group
+    assert groups == expected_group
     assert all(v["logging"]["driver"] == "awslogs" for v in override["services"].values())
     assert all("ports" not in v for v in override["services"].values()), "ports stay on 127.0.0.1 as in compose.yaml"
     devices = {name: v["driver_opts"]["device"] for name, v in override["volumes"].items()}
@@ -349,8 +350,8 @@ def test_aws_directories_stay_out_of_the_backend_image_build_context():
     assert {"infra/", "deploy/"} <= lines
 
 
-def test_readme_documents_every_secret_parameter_the_stack_needs():
-    readme = (ROOT / "README.md").read_text()
-    assert "## AWS Deployment" in readme
+def test_docs_document_every_secret_parameter_the_stack_needs():
+    doc = (ROOT / "docs" / "aws-deployment.md").read_text()
+    assert doc.startswith("# AWS deployment")
     for name in ("POSTGRES_PASSWORD", "N8N_ENCRYPTION_KEY"):
-        assert f"/itsm-ai-agent/{name}" in readme
+        assert f"/itsm-ai-agent/{name}" in doc

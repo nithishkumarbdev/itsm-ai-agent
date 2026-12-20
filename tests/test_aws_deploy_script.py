@@ -26,6 +26,8 @@ args=" $* "
 echo "docker $*" >> "$state/calls"
 case "$args" in
   *" login "*) cat >/dev/null; exit 0 ;;
+  *" compose "*" ps -q "*) echo "cid-${args##* }" | tr -d ' '; exit 0 ;;
+  *" inspect "*) [ "$STUB_FAIL_VERB" = "unhealthy" ] && [ "$(cat "$state/running_tag" 2>/dev/null)" = "$STUB_FAIL_TAG" ] && { echo starting; exit 0; }; echo healthy; exit 0 ;;
   *" ps -q"*)
     case "$args" in
       *service=database*) [ -f "$state/db_running" ] && echo dbcontainer; exit 0 ;;
@@ -97,6 +99,8 @@ class Sandbox:
             "STUB_STATE": str(self.state),
             "STUB_FAIL_VERB": fail_verb,
             "STUB_FAIL_TAG": fail_tag,
+            "ITSM_HEALTH_TRIES": "2",
+            "ITSM_HEALTH_SLEEP": "0",
         }
         script = self.app / "releases" / release / "deploy" / "aws" / "deploy.sh" if (self.app / "releases" / release).exists() else DEPLOY_SH
         return subprocess.run(["bash", str(script), release], env=env, capture_output=True, text=True, timeout=60)
@@ -139,7 +143,7 @@ def test_a_second_deployment_backs_up_first_and_remembers_the_previous_release(b
 
 @pytest.mark.parametrize(
     "fail_verb",
-    ["config", "pull", "up", "health:8000/health", "health:3000/", "health:5678/healthz", "n8nexec"],
+    ["config", "pull", "up", "unhealthy", "health:8000/health", "health:3000/", "health:5678/healthz", "n8nexec"],
 )
 def test_any_failing_step_fails_the_deployment_and_restores_the_previous_release(box, fail_verb):
     _two_good_releases(box)

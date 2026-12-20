@@ -99,8 +99,13 @@ def test_webhooks_require_authentication_and_reply_through_a_respond_node():
         assert hooks[0]["parameters"]["httpMethod"] == "POST"
 
 
+# The only addresses the workflows may contain. All are internal and none is a secret.
+ALLOWED_ADDRESSES = ("http://backend:8000", "http://localhost:5678/webhook/itsm-notify", "http://localhost:3000")
+SLACK_CREDENTIAL = "ITSM Slack Bot"
+
+
 def test_exports_contain_no_secrets_and_no_credential_ids():
-    secret_patterns = [r"hooks\.slack\.com", r"xox[abp]-", r"sk-[A-Za-z0-9]{10,}", r"Bearer\s+\S{10,}", r"https?://"]
+    secret_patterns = [r"hooks\.slack\.com", r"xox[abp]-", r"sk-[A-Za-z0-9]{10,}", r"Bearer\s+\S{10,}"]
     for name in FILES:
         text = (WORKFLOW_DIR / name).read_text()
         for pattern in secret_patterns:
@@ -110,39 +115,61 @@ def test_exports_contain_no_secrets_and_no_credential_ids():
                 assert cred["id"] == "" and cred["name"], f"{name}: {node['name']} embeds a credential id"
 
 
-def test_every_url_comes_from_environment_configuration():
+def test_every_url_in_the_exports_is_one_of_the_known_internal_addresses():
     for name in FILES:
-        for node in load(name)["nodes"]:
-            if node["type"] == "n8n-nodes-base.httpRequest":
-                assert "$env." in node["parameters"]["url"], f"{name}: {node['name']} has a hard-coded URL"
+        for url in re.findall(r"https?://[^\s'\"}]+", (WORKFLOW_DIR / name).read_text()):
+            assert url.startswith(ALLOWED_ADDRESSES), f"{name}: unexpected address {url}"
+
+
+def test_workflows_read_no_environment_variable_and_use_no_removed_features():
+    """n8n runs with environment access blocked from workflows, so any of these would fail at run time
+    (and each one is how a secret leaks if that block is ever lifted)."""
+    for name in FILES:
+        text = (WORKFLOW_DIR / name).read_text()
+        for forbidden in ("$env", "process.env", "$vars", "$evaluateExpression", "executeCommand", "readWriteFile"):
+            assert forbidden not in text, f"{name} uses {forbidden}"
 
 
 def test_the_only_backend_endpoints_called_are_the_two_integration_endpoints():
     wf = load("ticket-intake.json")
-    urls = [n["parameters"]["url"] for n in wf["nodes"] if n["type"] == "n8n-nodes-base.httpRequest" and "FASTAPI_BASE_URL" in n["parameters"]["url"]]
+    urls = [n["parameters"]["url"] for n in wf["nodes"] if n["type"] == "n8n-nodes-base.httpRequest" and "http://backend:8000" in n["parameters"]["url"]]
     assert len(urls) == 2
-    assert any("'/integrations/tickets' }}" in u for u in urls)
-    assert any("'/integrations/tickets/' + $json.ticket.id + '/process'" in u for u in urls)
+    assert "http://backend:8000/integrations/tickets" in urls
+    assert any("http://backend:8000/integrations/tickets/' + $json.ticket.id + '/process'" in u for u in urls)
     assert all("/tickets" not in u.replace("/integrations/tickets", "") for u in urls)  # never the dashboard's open endpoints
 
 
 def test_backend_calls_carry_the_integration_key_credential_never_a_literal_key():
     for node in load("ticket-intake.json")["nodes"]:
-        if node["type"] == "n8n-nodes-base.httpRequest" and "FASTAPI_BASE_URL" in node["parameters"]["url"]:
+        if node["type"] == "n8n-nodes-base.httpRequest" and "http://backend:8000" in node["parameters"]["url"]:
             assert node["parameters"]["genericAuthType"] == "httpHeaderAuth"
             assert node["credentials"]["httpHeaderAuth"]["name"] == "ITSM Integration Key"
             assert "headerParameters" not in node["parameters"]
 
 
-def test_retries_are_bounded_and_every_http_node_decides_what_an_error_does():
+def test_slack_is_posted_through_the_credential_backed_slack_node_never_a_webhook_url():
+    slack_nodes = []
     for name in FILES:
         for node in load(name)["nodes"]:
-            if node["type"] != "n8n-nodes-base.httpRequest":
+            if node["type"] == "n8n-nodes-base.slack":
+                slack_nodes.append((name, node))
+                assert node["credentials"]["slackApi"]["name"] == SLACK_CREDENTIAL and node["credentials"]["slackApi"]["id"] == ""
+                assert node["parameters"]["select"] == "channel" and "url" not in node["parameters"]
+            if node["type"] == "n8n-nodes-base.httpRequest":
+                assert "slack" not in node["parameters"]["url"].lower(), f"{name}: {node['name']} posts to Slack over HTTP"
+    assert len(slack_nodes) == 3  # error alert, processing-failed alert, notification
+
+
+def test_retries_are_bounded_and_every_outbound_node_decides_what_an_error_does():
+    for name in FILES:
+        for node in load(name)["nodes"]:
+            if node["type"] not in {"n8n-nodes-base.httpRequest", "n8n-nodes-base.slack"}:
                 continue
             assert node.get("onError") in {"continueErrorOutput", "continueRegularOutput"}, f"{name}: {node['name']} would stop the whole run on error"
             if node.get("retryOnFail"):
                 assert 2 <= node["maxTries"] <= 3 and 1000 <= node["waitBetweenTries"] <= 5000
-            assert node["parameters"]["options"]["timeout"] <= 60000
+            if node["type"] == "n8n-nodes-base.httpRequest":
+                assert node["parameters"]["options"]["timeout"] <= 60000
 
 
 def test_failures_to_create_a_ticket_are_never_reported_as_success():

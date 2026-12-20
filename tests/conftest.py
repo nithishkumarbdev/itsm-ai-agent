@@ -42,6 +42,8 @@ from app.api.deps import (  # noqa: E402
     get_retrieval_service,
 )
 from app.db.database import Base, SessionLocal, engine, get_db  # noqa: E402
+from app.security.deps import current_principal  # noqa: E402
+from app.security.service import Principal  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import AuditEvent, KnowledgeDocument, Ticket  # noqa: E402
 from app.services.indexing import index_document  # noqa: E402
@@ -50,6 +52,9 @@ from app.services.knowledge_seed import load_seed_documents  # noqa: E402
 from app.services.classification import ClassificationService  # noqa: E402
 from app.services.resolution import ResolutionService  # noqa: E402
 from app.services.retrieval import RetrievalService  # noqa: E402
+
+
+TEST_PRINCIPAL = Principal(user_id=uuid.uuid4(), username="test-admin", role="admin", session_id=None, csrf_token="test-csrf")
 
 
 @pytest.fixture(autouse=True)
@@ -258,6 +263,21 @@ def client(llm, embedder, retriever, resolver):
     app.dependency_overrides[get_embedding_client] = lambda: embedder
     app.dependency_overrides[get_retrieval_service] = lambda: retriever
     app.dependency_overrides[get_resolution_service] = lambda: resolver
+    # Signed in as an administrator, so the many tests of ticket, knowledge and pipeline behaviour are not
+    # about authentication. Authentication itself is tested with `raw_client` (tests/test_auth.py).
+    app.dependency_overrides[current_principal] = lambda: TEST_PRINCIPAL
+    yield TestClient(app)
+    for dependency in (get_llm_client, get_embedding_client, get_retrieval_service, get_resolution_service, current_principal):
+        app.dependency_overrides.pop(dependency, None)
+
+
+@pytest.fixture()
+def raw_client(llm, embedder, retriever, resolver):
+    """Like `client` but with the REAL authentication: nobody is signed in until a test logs in."""
+    app.dependency_overrides[get_llm_client] = lambda: llm
+    app.dependency_overrides[get_embedding_client] = lambda: embedder
+    app.dependency_overrides[get_retrieval_service] = lambda: retriever
+    app.dependency_overrides[get_resolution_service] = lambda: resolver
     yield TestClient(app)
     for dependency in (get_llm_client, get_embedding_client, get_retrieval_service, get_resolution_service):
         app.dependency_overrides.pop(dependency, None)
@@ -288,6 +308,7 @@ def unreachable_client(llm, embedder, retriever, resolver):
             session.close()
 
     app.dependency_overrides[get_db] = dead_get_db
+    app.dependency_overrides[current_principal] = lambda: TEST_PRINCIPAL  # so the database failure comes from the route, as before
     app.dependency_overrides[get_llm_client] = lambda: llm
     app.dependency_overrides[get_embedding_client] = lambda: embedder
     app.dependency_overrides[get_retrieval_service] = lambda: retriever

@@ -243,3 +243,14 @@ def test_dependabot_covers_the_ecosystems_in_use():
     config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text())
     covered = {(u["package-ecosystem"], u["directory"]) for u in config["updates"]}
     assert {("github-actions", "/"), ("pip", "/"), ("npm", "/frontend")} <= covered
+
+
+def test_the_frontend_is_installed_only_from_the_lock_file_never_with_npm_install():
+    for path in (ROOT / ".github" / "workflows" / "ci.yml", ROOT / "frontend" / "Dockerfile"):
+        code = [line for line in path.read_text().splitlines() if not line.lstrip().startswith("#")]
+        assert not any("npm install" in line and "echo" not in line for line in code), f"{path.name} falls back to npm install"
+        assert any("npm ci" in line for line in code), f"{path.name} must install with npm ci"
+    docker = (ROOT / "frontend" / "Dockerfile").read_text()
+    assert "package-lock.json" in docker and "exit 1" in docker  # a missing lock file stops the build with an explanation
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    assert "cache: npm" in ci and "cache-dependency-path: frontend/package-lock.json" in ci

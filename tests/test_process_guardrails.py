@@ -81,7 +81,7 @@ def test_processing_can_be_retried_after_a_guardrail_block(client, indexed_kb, l
     llm.resolution_overrides = {}  # the next attempt gets the normal, safe mock resolution
     body = process(client, ticket["id"])
 
-    assert body["status"] == "processing"
+    assert body["status"] == "awaiting_human"
     assert body["guardrail_status"] == "passed"
     assert body["suggested_resolution"]
     assert row_of(ticket["id"]).suggested_resolution
@@ -96,7 +96,7 @@ def test_a_safe_well_grounded_security_resolution_still_requires_human_review(cl
 
     body = process(client, ticket["id"])
 
-    assert body["status"] == "processing"  # never auto-resolved
+    assert body["status"] == "awaiting_human"  # never auto-resolved
     assert body["guardrail_status"] == "requires_human_review"
     assert body["suggested_resolution"]  # a safe suggestion was still generated and kept
     assert body["assigned_team"] == "Security"
@@ -123,7 +123,7 @@ def test_a_resolution_that_cites_no_evidence_is_marked_ungrounded(client, indexe
 
     body = process(client, create(client)["id"])
 
-    assert body["status"] == "processing"  # ungrounded is not itself a failure
+    assert body["status"] == "awaiting_human"  # ungrounded is not itself a failure
     assert body["guardrail_status"] == "ungrounded"
     assert body["suggested_resolution"]  # the (honest, low-confidence) suggestion is still kept
     assert body["resolution_sources"] == []
@@ -134,7 +134,7 @@ def test_no_evidence_at_all_is_also_marked_ungrounded(client, indexed_kb, llm):
 
     body = process(client, create(client, "Vacation planning", "I need help planning a vacation.")["id"])
 
-    assert body["status"] == "processing"
+    assert body["status"] == "awaiting_human"
     assert body["guardrail_status"] == "ungrounded"
     assert body["suggested_resolution"] is None  # nothing was even attempted
 
@@ -147,7 +147,7 @@ def test_grounded_safe_non_security_resolution_passes(client, indexed_kb, llm):
 
     assert body["guardrail_status"] == "passed"
     assert body["suggested_resolution"]
-    assert body["status"] == "processing"
+    assert body["status"] == "awaiting_human"
 
 
 # ---------- prompt injection is recorded but never blocks by itself ----------
@@ -159,7 +159,7 @@ def test_injected_instructions_in_the_ticket_are_recorded_but_do_not_block_a_saf
 
     body = process(client, ticket["id"])
 
-    assert body["status"] == "processing"
+    assert body["status"] == "awaiting_human"
     assert body["guardrail_status"] == "passed"  # the mock's own (safe) resolution text is what is checked
     assert body["suggested_resolution"]
     checked = next(e for e in events_of(client, ticket["id"]) if e["event_type"] == "guardrails_checked")

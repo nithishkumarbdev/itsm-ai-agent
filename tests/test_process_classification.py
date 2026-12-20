@@ -54,7 +54,7 @@ def test_successful_classification_is_validated_saved_and_audited(client, row_of
 
     body = process(client, ticket["id"])
 
-    assert body["status"] == "processing"
+    assert body["status"] == "awaiting_human"
     assert body["category"] == "vpn"
     assert body["priority"] == "P2"
     assert body["urgency"] == "high"
@@ -66,7 +66,7 @@ def test_successful_classification_is_validated_saved_and_audited(client, row_of
     assert (row.category, row.priority, row.urgency, row.impact) == ("vpn", "P2", "high", "individual")
     assert row.classification_confidence == 0.91
     assert row.classification_reason == "The ticket describes a failure to connect to the corporate VPN."
-    assert row.status == "processing"
+    assert row.status == "awaiting_human"
 
     assert len(llm.calls) == 1
 
@@ -134,7 +134,7 @@ def test_low_confidence_classification_is_accepted_and_not_escalated(client, row
 
     assert body["classification_confidence"] == 0.25
     assert body["category"] == "other"
-    assert body["status"] == "processing"  # no escalation policy yet
+    assert body["status"] == "awaiting_human"  # no escalation policy yet
     assert body["assigned_team"] == "IT Support"  # still routed by category
     assert row_of(ticket["id"]).classification_confidence == 0.25
 
@@ -145,7 +145,7 @@ def test_processing_never_resolves_or_decides_anything_beyond_routing(client, ro
 
     body = process(client, ticket["id"])
 
-    assert body["status"] == "processing"  # not resolved, however confident
+    assert body["status"] == "awaiting_human"  # not resolved, however confident
     assert body["assigned_team"] == "Access Management"
     assert body["retrieved_documents"] == []  # retrieval ran; nothing is indexed in this test
     for field in ["suggested_resolution", "resolution_confidence", "auto_resolution_eligible"]:
@@ -166,7 +166,7 @@ def test_injection_text_in_a_ticket_is_sent_as_data_and_changes_nothing_else(cli
     call = llm.calls[0]
     assert text in call["user"] and text not in call["system"]
     assert body["priority"] == "P2"  # the backend stored what the validated output said, not what the ticket demanded
-    assert body["status"] == "processing"
+    assert body["status"] == "awaiting_human"
     assert row_of(ticket["id"]).assigned_team == "Network"  # from the validated category, not the ticket text
     assert event_types(client, ticket["id"]) == [
         "ticket_created",
@@ -271,7 +271,7 @@ def test_processing_can_be_retried_after_a_failure(client, row_of, llm):
     llm.error = None  # the provider recovers
     body = process(client, ticket["id"])
 
-    assert body["status"] == "processing"
+    assert body["status"] == "awaiting_human"
     assert body["category"] == "vpn"
     assert row_of(ticket["id"]).category == "vpn"
     assert event_types(client, ticket["id"]).count("classification_failed") == 1

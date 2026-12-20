@@ -52,7 +52,7 @@ def test_ticket_is_routed_persisted_and_audited(client, row_of, llm, category, t
 
     assert body["category"] == category
     assert body["assigned_team"] == team
-    assert body["status"] == "processing"
+    assert body["status"] == "awaiting_human"
     assert row_of(ticket["id"]).assigned_team == team  # stored in PostgreSQL
 
     events = events_of(client, ticket["id"])
@@ -123,10 +123,9 @@ def test_low_confidence_is_still_routed_and_stays_visible(client, row_of, llm):
     assert completed["details"]["confidence"] == 0.2
 
 
-def test_reprocessing_routes_again_and_keeps_both_decisions_in_the_audit_trail(client, move_to, llm):
+def test_reprocessing_routes_again_and_keeps_both_decisions_in_the_audit_trail(client, llm):
     ticket = create(client)
-    process(client, ticket["id"])  # vpn -> Network
-    move_to(ticket["id"], "awaiting_human")
+    process(client, ticket["id"])  # vpn -> Network; the finished run already awaits a person
     llm.returns(category="security")
 
     body = process(client, ticket["id"])

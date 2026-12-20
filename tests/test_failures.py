@@ -88,7 +88,8 @@ def test_classification_routing_and_retrieval_are_saved_together_or_not_at_all(
     client, ticket, row_of, event_types_of, monkeypatch, failing_event
 ):
     """Classification fields, team, retrieved evidence, guardrail status and their audit events
-    commit in one transaction: if any audit write fails, none of it is saved."""
+    commit in one transaction: if any audit write fails, none of it is saved. The ticket is then
+    handed to a person (it must not stay in `processing`, which cannot be entered twice)."""
 
     def fail_only_for_one_event(db, ticket_id, event_type, message, details=None):
         if event_type == failing_event:
@@ -102,12 +103,70 @@ def test_classification_routing_and_retrieval_are_saved_together_or_not_at_all(
 
     assert_generic_500(response)
     row = row_of(ticket["id"])
-    assert row.status == "processing"  # step 1 had already committed
+    assert row.status == "awaiting_human"  # step 1 had committed; the recovery then handed it over
     assert row.category is None and row.classification_confidence is None  # nothing partial saved
     assert row.assigned_team is None  # no team without its classification, and vice versa
     assert row.retrieved_documents is None  # and no evidence without them
     assert row.guardrail_status is None  # and no guardrail verdict without them
-    assert event_types_of(ticket["id"]) == ["ticket_created", "status_changed", "processing_started"]
+    assert event_types_of(ticket["id"]) == [
+        "ticket_created", "status_changed", "processing_started", "processing_failed", "status_changed",
+    ]
+
+
+# ---------- an error nobody planned for must not strand the ticket in `processing` ----------
+
+
+def _boom(**_kwargs):
+    raise RuntimeError("secret ticket text")
+
+
+def test_an_unexpected_error_hands_the_ticket_to_a_person_and_is_audited_without_its_message(
+    client, ticket, db, status_of, event_types_of, monkeypatch
+):
+    monkeypatch.setattr("app.workflow.evaluate_guardrails", _boom)
+
+    with pytest.raises(RuntimeError):  # the request still fails visibly
+        client.post(f"/tickets/{ticket['id']}/process")
+
+    assert status_of(ticket["id"]) == "awaiting_human"
+    assert event_types_of(ticket["id"])[-2:] == ["processing_failed", "status_changed"]
+    event = db.scalar(select(AuditEvent).where(AuditEvent.event_type == "processing_failed"))
+    assert event.details == {"error_type": "unexpected_error", "exception": "RuntimeError"}
+    assert "secret" not in event.message and "secret" not in str(event.details)  # type only, never the message
+
+
+def test_a_ticket_handed_over_after_an_unexpected_error_can_be_processed_again(
+    client, ticket, status_of, monkeypatch
+):
+    monkeypatch.setattr("app.workflow.evaluate_guardrails", _boom)
+    with pytest.raises(RuntimeError):
+        client.post(f"/tickets/{ticket['id']}/process")
+    monkeypatch.undo()  # the problem is fixed
+
+    response = client.post(f"/tickets/{ticket['id']}/process")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["category"] == "vpn"
+    assert status_of(ticket["id"]) == "awaiting_human"  # a normal run: handed over, no leftover failure state
+
+
+def test_a_failing_recovery_does_not_hide_the_original_error(
+    client, ticket, row_of, event_types_of, monkeypatch
+):
+    def fail_only_the_recovery_event(db, ticket_id, event_type, message, details=None):
+        if event_type == AuditEventType.PROCESSING_FAILED:
+            orphan_event(db, ticket_id, event_type, message, details)  # PostgreSQL rejects it
+        else:
+            real_record_event(db, ticket_id, event_type, message, details)
+
+    monkeypatch.setattr("app.workflow.evaluate_guardrails", lambda **_k: (_ for _ in ()).throw(RuntimeError("original")))
+    monkeypatch.setattr("app.workflow.record_event", fail_only_the_recovery_event)
+
+    with pytest.raises(RuntimeError, match="original"):  # not the database error from the failed recovery
+        client.post(f"/tickets/{ticket['id']}/process")
+
+    assert row_of(ticket["id"]).status == "processing"  # honest: it could not be handed over
+    assert "processing_failed" not in event_types_of(ticket["id"])  # and no event pretends it was
 
 
 # ---------- database unreachable ----------

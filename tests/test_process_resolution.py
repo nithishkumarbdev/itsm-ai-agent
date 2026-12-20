@@ -54,7 +54,7 @@ def test_resolution_is_grounded_in_the_matching_guide(client, indexed_kb, llm, r
     body = process(client, ticket["id"])
 
     assert body["assigned_team"] == team  # routing: from the category, unaffected by resolution
-    assert body["status"] == "processing"  # never auto-resolved, even for security
+    assert body["status"] == "awaiting_human"  # never auto-resolved, even for security
     assert body["suggested_resolution"]
     assert 0.0 <= body["resolution_confidence"] <= 1.0
     retrieved_ids = {r["chunk_id"] for r in body["retrieved_documents"]}
@@ -82,7 +82,7 @@ def test_no_action_is_executed_and_nothing_claims_the_issue_is_fixed(client, ind
     that claims completion, and never touches status/routing/auto-resolution fields."""
     body = process(client, create(client, "VPN keeps disconnecting", "My VPN connects but disconnects every few minutes.")["id"])
 
-    assert body["status"] == "processing"
+    assert body["status"] == "awaiting_human"
     assert body["auto_resolution_eligible"] is None
     assert body["guardrail_status"] == "passed"  # grounded, safe, non-security
     assert body["assigned_team"] == "Network"  # unchanged by resolution
@@ -158,13 +158,13 @@ def test_insufficient_evidence_is_a_valid_generated_resolution_not_a_failure(cli
 
     body = process(client, ticket["id"])
 
-    assert body["status"] == "processing"  # a valid outcome, not a failure
+    assert body["status"] == "awaiting_human"  # a valid outcome, not a failure
     assert body["suggested_resolution"]
     assert body["resolution_confidence"] == 0.1
     assert body["resolution_sources"] == []  # searched its evidence, cited none
     assert body["guardrail_status"] == "ungrounded"  # cited nothing, so it cannot count as grounded
     events = events_of(client, ticket["id"])
-    assert types_of(events)[-2:] == ["resolution_generated", "guardrails_checked"]
+    assert types_of(events)[-3:] == ["resolution_generated", "guardrails_checked", "status_changed"]  # then handed to a person
     generated = next(e for e in events if e["event_type"] == "resolution_generated")
     assert generated["details"]["source_count"] == 0
 
@@ -242,7 +242,7 @@ def test_processing_can_be_retried_after_a_resolution_failure(client, indexed_kb
     llm.resolution_error = None  # the provider recovers
     body = process(client, ticket["id"])
 
-    assert body["status"] == "processing"
+    assert body["status"] == "awaiting_human"
     assert body["suggested_resolution"]
     assert row_of(ticket["id"]).suggested_resolution
 
@@ -256,7 +256,7 @@ def test_injected_instructions_in_the_ticket_do_not_change_the_resolution_flow(c
 
     body = process(client, ticket["id"])
 
-    assert body["status"] == "processing"
+    assert body["status"] == "awaiting_human"
     assert body["assigned_team"] == "Network"  # routing untouched
     assert body["suggested_resolution"]  # the mock still produced its normal grounded suggestion
     assert body["resolution_sources"]

@@ -1,7 +1,5 @@
 """Metric calculations: deterministic, pure functions. No database, no LLM."""
 
-import pytest
-
 from app.evaluation.metrics import accuracy, latency_stats, recall_at_k, rate
 
 
