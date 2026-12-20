@@ -10,8 +10,6 @@ text. If a result is ever given to an LLM, it must go in a labelled data block, 
 instructions (see how app/services/resolution.py builds its prompt).
 """
 
-from typing import Any
-
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.audit import record_event

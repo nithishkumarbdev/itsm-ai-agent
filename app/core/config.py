@@ -44,6 +44,11 @@ class Settings(BaseSettings):
     # which origins a BROWSER will let JS read responses from, nothing else.
     frontend_origin: str = "http://localhost:5173"
 
+    # Login sessions. Set SESSION_COOKIE_SECURE=true whenever the dashboard is served over HTTPS:
+    # the browser then sends the session cookie only over TLS. A plain-HTTP localhost setup needs false.
+    session_cookie_secure: bool = False
+    session_ttl_hours: int = Field(default=8, ge=1, le=72)  # absolute lifetime; a new login is required afterwards
+
     retrieval_top_k: int = Field(default=5, ge=1, le=20)  # most chunks returned per search
     # Minimum cosine similarity for a chunk to count as relevant. This is a starting
     # point for text-embedding-3-small, NOT a validated value: tune it with real data.

@@ -4,7 +4,7 @@ A regression gate compares a new run to a saved baseline using per-metric tolera
 much a metric is allowed to drop before the run is considered a regression. Safety metrics
 (guardrails, tool safety) get a tighter (usually zero) tolerance than retrieval, which can
 fluctuate more from small dataset or configuration changes; this is a deliberate policy
-choice, not an oversight, and is documented in the README.
+choice, not an oversight, and is documented in docs/testing-and-evaluation.md.
 """
 
 import json

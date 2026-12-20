@@ -1,17 +1,20 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request, status
+from fastapi import Depends, FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from app import models  # noqa: F401  (importing registers the tables on Base)
-from app.api.routes import evaluation, health, integrations, knowledge, tickets
+from app.api.routes import auth, evaluation, health, integrations, knowledge, tickets
 from app.core.config import settings
-from app.db.database import Base, engine
+from app.db.database import engine
+from app.db.schema_state import check_schema_is_current
 from app.embeddings.base import EmbeddingError
 from app.lifecycle import InvalidTransition
+from app.security.deps import require
+from app.security.roles import Permission
 from app.services.knowledge import DuplicateDocumentTitle
 from app.services.retrieval import KnowledgeIndexError
 
@@ -20,27 +23,31 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Shortcut: create missing tables on startup. Fine at this size; once existing
-    # tables start changing we should switch to migrations (Alembic).
-    Base.metadata.create_all(bind=engine)
+    # The schema is created and changed ONLY by migrations (`alembic upgrade head`), never here.
+    check_schema_is_current(engine)
     yield
 
 
-app = FastAPI(title=settings.app_name, version="0.12.0", lifespan=lifespan)
+app = FastAPI(title=settings.app_name, version="0.16.0", lifespan=lifespan)
 
-# Only the dashboard's own dev-server origin is allowed, not "*": this only governs which
-# browser origins may read API responses, so it is still worth being specific even though
-# there is no authentication yet (see the README's Dashboard section).
+# Only the dashboard's own origin is allowed, not "*". Credentials (the session cookie) are allowed for that one
+# origin, and the CSRF header must be listed or the browser would refuse to send it.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.frontend_origin],
+    allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "X-CSRF-Token"],
 )
+
+# Public: /health, /auth/login. /integrations/* has its own key (integration_auth). Everything else needs a
+# signed-in user; the stricter permission for writes is declared on each route.
 app.include_router(health.router)
-app.include_router(tickets.router)
-app.include_router(knowledge.router)
-app.include_router(evaluation.router)
+app.include_router(auth.router)
+signed_in = [Depends(require(Permission.VIEW))]
+app.include_router(tickets.router, dependencies=signed_in)
+app.include_router(knowledge.router, dependencies=signed_in)
+app.include_router(evaluation.router, dependencies=signed_in)
 app.include_router(integrations.router)
 
 

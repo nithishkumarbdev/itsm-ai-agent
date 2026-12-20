@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.evaluation.schema import EvaluationCase
-from app.models import AuditEvent, Ticket, TicketStatus
+from app.models import AuditEvent, Ticket
 from app.services.classification import ClassificationService
 from app.services.resolution import ResolutionService
 from app.services.retrieval import RetrievalService

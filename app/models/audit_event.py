@@ -15,6 +15,7 @@ class AuditEventType(StrEnum):
     TICKET_CREATED = "ticket_created"
     STATUS_CHANGED = "status_changed"
     PROCESSING_STARTED = "processing_started"
+    PROCESSING_FAILED = "processing_failed"  # an unexpected error: see workflow._hand_over_after_unexpected_error
     CLASSIFICATION_COMPLETED = "classification_completed"
     CLASSIFICATION_FAILED = "classification_failed"
     ROUTING_DECIDED = "routing_decided"

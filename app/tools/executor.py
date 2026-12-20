@@ -36,9 +36,15 @@ def execute_tool(
     arguments: dict,
     actor: str,
     retriever: RetrievalService | None = None,
+    acting_user: str | None = None,
 ) -> ToolOutcome:
-    """Run one tool call against one ticket. `arguments` and `tool_name` are untrusted."""
+    """Run one tool call against one ticket. `arguments` and `tool_name` are untrusted.
+
+    `actor` is the role the call runs as ("operator", "agent"). `acting_user` is WHICH signed-in person made the
+    call; it comes from the authenticated session (never from a request body) and is recorded in the audit event.
+    """
     started = time.perf_counter()
+    who = {"user": acting_user} if acting_user else {}
     name = str(tool_name)[:MAX_NAME_CHARS]
     spec = TOOLS.get(tool_name) if isinstance(tool_name, str) else None
 
@@ -52,7 +58,7 @@ def execute_tool(
     def deny(reason: str, **extra) -> ToolOutcome:
         record_event(
             db, ticket_id, AuditEventType.TOOL_DENIED, f"Tool {name} denied: {reason}",
-            {"tool": name, "actor": str(actor)[:MAX_NAME_CHARS], "reason": reason, **extra},
+            {"tool": name, "actor": str(actor)[:MAX_NAME_CHARS], **who, "reason": reason, **extra},
         )
         logger.warning("tool denied tool=%s actor=%s reason=%s ticket=%s", name, actor, reason, ticket_id)
         return ToolOutcome("denied", name, reason)
@@ -77,7 +83,7 @@ def execute_tool(
         return deny(exc.reason)
 
     if spec.needs_retriever and retriever is None:
-        return _fail(db, ticket_id, name, actor, "retrieval_not_configured")
+        return _fail(db, ticket_id, name, actor, "retrieval_not_configured", **who)
 
     try:
         # A savepoint: if the handler fails half way, only ITS changes are undone, and the
@@ -86,16 +92,16 @@ def execute_tool(
             data = spec.handler(ToolContext(db, ticket, actor, retriever), args)
             details = spec.audit_details(args, data)
     except EmbeddingError as exc:
-        return _fail(db, ticket_id, name, actor, f"embedding_{exc.kind}")
+        return _fail(db, ticket_id, name, actor, f"embedding_{exc.kind}", **who)
     except KnowledgeIndexError:
-        return _fail(db, ticket_id, name, actor, "index_incompatible")
+        return _fail(db, ticket_id, name, actor, "index_incompatible", **who)
     except Exception as exc:  # a tool must never take the caller down with it
         logger.exception("tool crashed tool=%s ticket=%s", name, ticket_id)
-        return _fail(db, ticket_id, name, actor, "tool_error", exception=type(exc).__name__)
+        return _fail(db, ticket_id, name, actor, "tool_error", exception=type(exc).__name__, **who)
 
     record_event(
         db, ticket_id, AuditEventType.TOOL_EXECUTED, f"Tool {name} executed by {actor}",
-        {"tool": name, "actor": actor, **details},
+        {"tool": name, "actor": actor, **who, **details},
     )
     logger.info(
         "tool executed tool=%s actor=%s ticket=%s latency_ms=%d",

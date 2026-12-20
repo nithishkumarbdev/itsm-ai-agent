@@ -15,6 +15,7 @@ blocked) for later phases to use when deciding auto-resolution eligibility; this
 not make that eligibility decision itself.
 """
 
+import contextlib
 import logging
 import time
 from dataclasses import dataclass
@@ -76,15 +77,38 @@ def run_processing(
     happens: classification, routing and evidence are kept, but the resolution is discarded.
     Whenever something fails or is blocked, an event is written and the ticket moves to
     awaiting_human (the lifecycle's "a person must look at this" state, from which /process
-    can be called again to retry). When retrieval finds no relevant evidence at all,
+    can be called again to retry). A run that completes ends in the same state: the AI
+    only suggests, a person reviews, so a finished run is never left looking like a running
+    job and is never marked resolved. When retrieval finds no relevant evidence at all,
     resolution is skipped rather than attempted: no evidence means no invented answer, and
     that is not treated as a failure — but it is still recorded as "ungrounded" through
     guardrail_status, alongside every other completed run.
+
+    An error nobody planned for (a bug, a database failure while saving) must not leave the
+    ticket stuck in `processing`, a status that cannot be entered twice: see
+    `_hand_over_after_unexpected_error`. The original error still propagates to the caller.
     """
+    ticket_id = ticket.id
     # --- 1. start processing -------------------------------------------------------
     change_status(db, ticket, TicketStatus.PROCESSING)
-    record_event(db, ticket.id, AuditEventType.PROCESSING_STARTED, "Ticket processing started")
+    record_event(db, ticket_id, AuditEventType.PROCESSING_STARTED, "Ticket processing started")
     db.commit()
+
+    try:
+        return _process_started_ticket(db, ticket, classifier, retriever, resolver)
+    except Exception as exc:
+        _hand_over_after_unexpected_error(db, ticket, ticket_id, exc)
+        raise
+
+
+def _process_started_ticket(
+    db: Session,
+    ticket: Ticket,
+    classifier: ClassificationService,
+    retriever: RetrievalService,
+    resolver: ResolutionService,
+) -> Ticket:
+    """Steps 2 and 3 of `run_processing`, for a ticket already committed as `processing`."""
 
     # --- 2. external work: classify, route, retrieve evidence, generate a resolution ---
     ticket_id = ticket.id
@@ -206,6 +230,9 @@ def run_processing(
                     else:
                         _clear_resolution(ticket)  # no evidence: nothing was generated, nothing stale is kept
                     _save_guardrails_passed(db, ticket, guardrail_result)
+                    # The AI's part is finished and a person must review the outcome: hand it over, so a
+                    # processed ticket is not mistaken for a job that is still running. Never `resolved`.
+                    change_status(db, ticket, TicketStatus.AWAITING_HUMAN)
                     logger.info(
                         "processing completed ticket=%s category=%s team=%s confidence=%.2f retrieved=%d "
                         "resolution=%s guardrail_status=%s latency_ms=%d",
@@ -221,6 +248,49 @@ def run_processing(
     db.commit()
     db.refresh(ticket)
     return ticket
+
+
+def _hand_over_after_unexpected_error(db: Session, ticket: Ticket, ticket_id, cause: Exception) -> None:
+    """Move a ticket out of `processing` after an error nobody planned for.
+
+    The known failures (classification, retrieval, resolution, guardrail block) are handled
+    above. Anything else (a bug, a database error while saving) used to leave the ticket in
+    `processing` for good: that status cannot be entered again, so it could not be retried, and
+    nothing recorded why. Here the half-done work is rolled back, the ticket is handed to a
+    person, and an audit event names only the exception TYPE, because its message can echo
+    ticket text or provider output. The caller re-raises the original error, so the request
+    still fails visibly.
+
+    If even this cannot be written (for example the database is down) it is logged and the
+    original error remains the one that propagates; the ticket then stays in `processing` and
+    can be moved by hand through the status endpoint.
+    """
+    logger.error(
+        "unexpected error while processing ticket=%s type=%s", ticket_id, type(cause).__name__, exc_info=cause
+    )
+    try:
+        db.rollback()
+        db.refresh(ticket, with_for_update=True)
+        if ticket.status != TicketStatus.PROCESSING:
+            db.rollback()  # someone else already moved it: leave their change alone
+            return
+        record_event(
+            db,
+            ticket_id,
+            AuditEventType.PROCESSING_FAILED,
+            "Processing failed unexpectedly",
+            {"error_type": "unexpected_error", "exception": type(cause).__name__},
+        )
+        change_status(db, ticket, TicketStatus.AWAITING_HUMAN)
+        db.commit()
+    except Exception:
+        logger.critical(
+            "could not hand ticket=%s to a person after an unexpected error; it stays in processing",
+            ticket_id,
+            exc_info=True,
+        )
+        with contextlib.suppress(Exception):
+            db.rollback()
 
 
 def _log_failure(ticket_id, failure: Failure, latency_ms: int) -> None:
@@ -337,8 +407,8 @@ def _guardrail_details(result: GuardrailResult) -> dict:
 def _save_guardrails_passed(db: Session, ticket: Ticket, result: GuardrailResult) -> None:
     """Record the guardrail outcome for a resolution that was kept (or correctly not generated).
 
-    Does not change status: none of these outcomes (passed, ungrounded, or a security ticket
-    needing human review) are failures. They are policy signals for a later phase to act on.
+    Does not change status itself: none of these outcomes (passed, ungrounded, or a security ticket
+    needing human review) is a failure. The caller then hands the ticket to a person.
     """
     ticket.guardrail_status = result.status.value
     record_event(

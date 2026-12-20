@@ -8,6 +8,8 @@ from app.api.deps import get_embedding_client, get_retrieval_service
 from app.db.database import get_db
 from app.embeddings.base import EmbeddingClient
 from app.models import KnowledgeChunk, KnowledgeDocument
+from app.security.deps import require
+from app.security.roles import Permission
 from app.schemas.classification import Category
 from app.schemas.retrieval import IndexResultRead, KnowledgeChunkRead, KnowledgeSearchRequest, KnowledgeSearchResponse
 from app.schemas.knowledge import (
@@ -33,7 +35,7 @@ def get_document_or_404(db: Session, document_id: uuid.UUID, *, lock: bool = Fal
     return document
 
 
-@router.post("", response_model=KnowledgeDocumentRead, status_code=status.HTTP_201_CREATED, responses=DUPLICATE_TITLE)
+@router.post("", response_model=KnowledgeDocumentRead, status_code=status.HTTP_201_CREATED, responses=DUPLICATE_TITLE, dependencies=[Depends(require(Permission.MANAGE_KNOWLEDGE))])
 def create_knowledge_document(payload: KnowledgeDocumentCreate, db: Session = Depends(get_db)):
     """Add a document to the knowledge base. Titles are unique."""
     document = service.create_document(db, payload)
@@ -60,7 +62,7 @@ def get_knowledge_document(document_id: uuid.UUID, db: Session = Depends(get_db)
     return get_document_or_404(db, document_id)
 
 
-@router.patch("/{document_id}", response_model=KnowledgeDocumentRead, responses={**NOT_FOUND, **DUPLICATE_TITLE})
+@router.patch("/{document_id}", response_model=KnowledgeDocumentRead, responses={**NOT_FOUND, **DUPLICATE_TITLE}, dependencies=[Depends(require(Permission.MANAGE_KNOWLEDGE))])
 def update_knowledge_document(document_id: uuid.UUID, payload: KnowledgeDocumentUpdate, db: Session = Depends(get_db)):
     """Change a document, or activate / deactivate it with {"is_active": false}.
 
@@ -95,7 +97,7 @@ def search_knowledge(
     )
 
 
-@router.post("/{document_id}/index", response_model=IndexResultRead, responses=NOT_FOUND)
+@router.post("/{document_id}/index", response_model=IndexResultRead, responses=NOT_FOUND, dependencies=[Depends(require(Permission.MANAGE_KNOWLEDGE))])
 def index_knowledge_document(
     document_id: uuid.UUID,
     db: Session = Depends(get_db),

@@ -1,7 +1,7 @@
 import uuid
-from typing import Literal
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -12,11 +12,17 @@ from app.lifecycle import change_status
 from app.models import AuditEvent, AuditEventType, Ticket, TicketStatus
 from app.schemas.audit_event import AuditEventRead
 from app.schemas.classification import Category
+from app.schemas.tool import ToolResult
 from app.schemas.ticket import StatusUpdate, TicketCreate, TicketListResponse, TicketRead, TicketStats
 from app.services.classification import ClassificationService
 from app.services.resolution import ResolutionService
 from app.services.retrieval import RetrievalService
+from app.security.deps import current_principal, require
+from app.security.roles import Permission
+from app.security.service import Principal
 from app.services.routing import Team
+from app.tools.base import OPERATOR
+from app.tools.executor import execute_tool
 from app.workflow import run_processing
 
 router = APIRouter(prefix="/tickets", tags=["tickets"])
@@ -35,7 +41,7 @@ def get_ticket_or_404(db: Session, ticket_id: uuid.UUID, *, lock: bool = False) 
     return ticket
 
 
-@router.post("", response_model=TicketRead, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=TicketRead, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require(Permission.WORK_TICKETS))])
 def create_ticket(payload: TicketCreate, db: Session = Depends(get_db)):
     """Ticket intake. The ticket and its `ticket_created` event are saved in one transaction."""
     ticket = Ticket(**payload.model_dump())
@@ -137,6 +143,7 @@ def get_ticket(ticket_id: uuid.UUID, db: Session = Depends(get_db)):
 @router.post(
     "/{ticket_id}/status",
     response_model=TicketRead,
+    dependencies=[Depends(require(Permission.WORK_TICKETS))],
     responses={**NOT_FOUND, **INVALID_TRANSITION},
 )
 def update_ticket_status(ticket_id: uuid.UUID, payload: StatusUpdate, db: Session = Depends(get_db)):
@@ -151,6 +158,7 @@ def update_ticket_status(ticket_id: uuid.UUID, payload: StatusUpdate, db: Sessio
 @router.post(
     "/{ticket_id}/process",
     response_model=TicketRead,
+    dependencies=[Depends(require(Permission.WORK_TICKETS))],
     responses={**NOT_FOUND, **INVALID_TRANSITION},
 )
 def process_ticket(
@@ -209,3 +217,43 @@ def list_ticket_events(ticket_id: uuid.UUID, db: Session = Depends(get_db)):
         .order_by(AuditEvent.created_at, AuditEvent.id)
     )
     return db.scalars(stmt).all()
+
+
+# Which HTTP status a refused or failed tool call gets. The body is always the ToolResult.
+_DENIED_STATUS = {"unknown_tool": 404, "invalid_arguments": 422, "actor_not_permitted": 403, "unknown_actor": 403}
+
+
+@router.post(
+    "/{ticket_id}/tools/{tool_name}",
+    response_model=ToolResult,
+    responses={**NOT_FOUND, 403: {"model": ToolResult}, 422: {"model": ToolResult}, 503: {"model": ToolResult}},
+    dependencies=[Depends(require(Permission.WORK_TICKETS))],
+)
+def run_tool(
+    ticket_id: uuid.UUID,
+    tool_name: str,
+    response: Response,
+    arguments: dict[str, Any] = Body(default_factory=dict),
+    principal: Principal = Depends(current_principal),
+    db: Session = Depends(get_db),
+    retriever: RetrievalService = Depends(get_retrieval_service),
+):
+    """Run ONE allow-listed tool on this ticket as the signed-in person.
+
+    The request body is the tool's arguments. Who is acting comes from the session: a client cannot name an actor or
+    claim a role. Only a person calls this; the processing workflow never runs tools by itself. The call always leaves
+    exactly one audit event (tool_executed, tool_denied or tool_failed), and a refusal or failure is never reported as success.
+    """
+    outcome = execute_tool(
+        db, ticket_id=ticket_id, tool_name=tool_name, arguments=arguments,
+        actor=OPERATOR, retriever=retriever, acting_user=principal.username,
+    )
+    db.commit()  # the tool's effect and its audit event succeed or fail together; refusals are recorded too
+    if outcome.status == "ticket_not_found":
+        response.status_code = status.HTTP_404_NOT_FOUND
+    elif outcome.status == "denied":
+        response.status_code = _DENIED_STATUS.get(outcome.reason, status.HTTP_409_CONFLICT)  # other reasons: a policy refusal
+    elif outcome.status == "failed":
+        unavailable = (outcome.reason or "").startswith(("embedding_", "index_", "retrieval_"))
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE if unavailable else status.HTTP_500_INTERNAL_SERVER_ERROR
+    return ToolResult(status=outcome.status, tool=outcome.tool, reason=outcome.reason, data=outcome.data)
