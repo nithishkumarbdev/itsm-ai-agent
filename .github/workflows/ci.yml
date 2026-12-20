@@ -51,7 +51,7 @@ jobs:
     env:
       TEST_DATABASE_URL: postgresql+psycopg://itsm:ci_only_not_a_secret@localhost:5432/itsm_test
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -86,7 +86,7 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Require the lock file
         working-directory: .
         run: test -f frontend/package-lock.json || { echo "::error title=No package-lock.json::Run 'npm install' in frontend/ once and commit frontend/package-lock.json. CI installs only from the lock file."; exit 1; }
@@ -132,7 +132,7 @@ jobs:
       # The evaluation creates real (throwaway) tickets in this database, as scripts/run_evaluation.py documents.
       DATABASE_URL: postgresql+psycopg://itsm:ci_only_not_a_secret@localhost:5432/itsm
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -175,7 +175,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -192,7 +192,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Create throwaway secrets for this run
         # Random per run, masked in the logs, never written to a file. Compose requires both values.
         run: |
@@ -238,7 +238,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
