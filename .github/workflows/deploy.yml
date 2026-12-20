@@ -44,7 +44,7 @@ jobs:
       BACKUP_BUCKET: ${{ vars.BACKUP_BUCKET }}
       CONFIRM_REGION: ${{ inputs.confirm_region }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Check the inputs
         run: |
           for name in AWS_REGION INSTANCE_ID BACKUP_BUCKET; do
