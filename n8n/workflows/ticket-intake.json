@@ -98,7 +98,7 @@
       ],
       "parameters": {
         "method": "POST",
-        "url": "={{ ($env.FASTAPI_BASE_URL || '') + '/integrations/tickets' }}",
+        "url": "http://backend:8000/integrations/tickets",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify($json.ticket) }}",
@@ -196,7 +196,7 @@
       ],
       "parameters": {
         "method": "POST",
-        "url": "={{ ($env.FASTAPI_BASE_URL || '') + '/integrations/tickets/' + $json.ticket.id + '/process' }}",
+        "url": "={{ 'http://backend:8000/integrations/tickets/' + $json.ticket.id + '/process' }}",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ '{}' }}",
@@ -220,20 +220,26 @@
     {
       "id": "6f21d1ee-99eb-5124-af4f-3c029ec3ffdf",
       "name": "Alert Processing Failed",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
       "position": [
         1440,
         480
       ],
       "parameters": {
-        "method": "POST",
-        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ text: 'ITSM AI Agent: ticket ' + $('Create Ticket (FastAPI)').item.json.ticket.id + ' was created but automatic processing failed. Open it in the dashboard: ' + ($env.DASHBOARD_BASE_URL || '') + '/tickets/' + $('Create Ticket (FastAPI)').item.json.ticket.id }) }}",
-        "options": {
-          "timeout": 10000
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "itsm-alerts",
+          "mode": "name"
+        },
+        "text": "={{ 'ITSM AI Agent: ticket ' + $('Create Ticket (FastAPI)').item.json.ticket.id + ' was created but automatic processing failed. Open it in the dashboard: ' + 'http://localhost:3000' + '/tickets/' + $('Create Ticket (FastAPI)').item.json.ticket.id }}",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "",
+          "name": "ITSM Slack Bot"
         }
       },
       "onError": "continueRegularOutput"
@@ -266,7 +272,7 @@
       ],
       "parameters": {
         "method": "POST",
-        "url": "={{ $env.N8N_NOTIFY_WEBHOOK_URL }}",
+        "url": "http://localhost:5678/webhook/itsm-notify",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ ticket: (({ id, title, category, priority, assigned_team, status, guardrail_status, suggested_resolution }) => ({ id, title, category, priority, assigned_team, status, guardrail_status, suggested_resolution }))($json.ticket) }) }}",

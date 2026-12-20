@@ -27,42 +27,40 @@ External event -> n8n webhook -> FastAPI /integrations/* -> existing ITSM pipeli
 
 ## Running n8n
 
-Any n8n instance works. The project's `compose.yaml` runs one with the right settings (see the main README, "Docker & Local Setup"). To try n8n alone instead:
+Any n8n instance works. The project's `compose.yaml` runs one with the right settings (see [Docker and local deployment](../docs/docker-and-local-deployment.md)). To try n8n alone instead:
 
 ```
 npx n8n
 ```
 
-n8n reads these environment variables (set them before starting it; none belong in the workflow files):
+**The workflows read no environment variables.** n8n runs with `N8N_BLOCK_ENV_ACCESS_IN_NODE=true`, so no expression or Code node can read the
+process environment (which holds `N8N_ENCRYPTION_KEY`). Instead:
 
-```
-FASTAPI_BASE_URL=http://localhost:8000
-N8N_NOTIFY_WEBHOOK_URL=http://localhost:5678/webhook/itsm-notify
-SLACK_WEBHOOK_URL=<your Slack incoming webhook URL>
-DASHBOARD_BASE_URL=http://localhost:5173
-N8N_BLOCK_ENV_ACCESS_IN_NODE=false
-```
+- **Secrets live in n8n credentials**, encrypted with `N8N_ENCRYPTION_KEY`: the backend integration key, the webhook key and the Slack bot token (next section).
+- **The few non-secret addresses are written in the workflows**: the backend as `http://backend:8000` (the Compose service name), n8n's own notification webhook as
+  `http://localhost:5678/webhook/itsm-notify`, and the dashboard link in messages as `http://localhost:3000`. If your setup differs (a different backend host, another dashboard port), edit those literals in the three
+  workflows before importing, or in n8n afterwards. They are the only places.
 
-`N8N_BLOCK_ENV_ACCESS_IN_NODE=false` lets the workflows read the variables above. It also lets
-anyone who can edit workflows read every environment variable of that n8n process, so only run it
-that way on an instance whose editors you trust, and keep unrelated secrets out of its environment.
+## Credentials (create in n8n: Credentials -> New)
 
-## Credentials (create in n8n: Credentials -> New -> Header Auth)
-
-| Name (must match) | Header name | Value |
+| Name (must match) | Type | Value |
 |---|---|---|
-| `ITSM Integration Key` | `X-Integration-Key` | the backend's `INTEGRATION_API_KEY` |
-| `ITSM Webhook Key` | `X-Webhook-Key` | a different random secret; callers must send it to n8n's webhooks |
+| `ITSM Integration Key` | Header Auth, header `X-Integration-Key` | the backend's `INTEGRATION_API_KEY` |
+| `ITSM Webhook Key` | Header Auth, header `X-Webhook-Key` | a different random secret; callers must send it to n8n's webhooks |
+| `ITSM Slack Bot` | Slack API (access token) | a Slack bot token: create a Slack app with the `chat:write` scope, install it to the workspace, copy the Bot User OAuth Token, and invite the bot to the channel |
 
-The exported workflows reference credentials by name and contain no ids or values. After
-importing, open each HTTP Request and Webhook node and select the credential.
+The exported workflows reference credentials by name and contain no ids or values. After importing, open each HTTP Request, Slack and Webhook node and select the credential.
+The three Slack nodes post to the channel `itsm-alerts` by default: change the channel in each node to yours. The Slack node reports an error when Slack rejects a message (a wrong channel, a bot not in the channel),
+so a rejected message is retried and then reported, never counted as sent.
+
+Anyone who can edit a workflow can use these credentials from it, but cannot read their values, and cannot read the n8n environment.
 
 ## Importing
 
 In n8n: Workflows -> Import from file, for each of the three files. They import inactive.
 Then:
 
-1. In `ITSM - Ticket Intake`, `ITSM - Ticket Notifications` and the error workflow, pick the credentials.
+1. In `ITSM - Ticket Intake`, `ITSM - Ticket Notifications` and the error workflow, pick the credentials and set the Slack channel.
 2. In the intake and notifications workflow settings, set **Error workflow** to `ITSM - Error Handler`.
 3. Activate `ITSM - Ticket Notifications` first, then `ITSM - Ticket Intake`.
 
@@ -75,7 +73,7 @@ INTEGRATION_API_KEY=<random secret>
 ```
 
 Without it every `/integrations/*` request is refused with 503. Existing databases need two
-changes (see the main README, "Upgrading an existing database").
+changes (see [Database and migrations](../docs/database-and-migrations.md)).
 
 ## Payload contract
 
@@ -112,8 +110,8 @@ Replies:
 | 400 | `invalid_payload` | `errors` lists what is wrong; no ticket was created |
 | 502 | `ticket_not_created` | the backend could not create the ticket (down, timed out, or rejected the key) |
 
-A 201 means the ticket was processed, not that anything was fixed: `ticket_status` is usually
-`processing` and the suggestion is only a suggestion.
+A 201 means the ticket was processed, not that anything was fixed: `ticket_status` is `awaiting_human`
+(a person reviews every processed ticket) and the suggestion is only a suggestion.
 
 ## Idempotency
 
@@ -134,7 +132,7 @@ immediately and send no second notification.
 | none (processing failed) | "could not finish processing" |
 
 Messages never contain the requester, the description, prompts or credentials, and link to
-`DASHBOARD_BASE_URL/tickets/{id}`. A Slack outage does not affect the ticket: the intake reply
+`http://localhost:3000/tickets/{id}` (edit the address in the message nodes for another setup). A Slack outage does not affect the ticket: the intake reply
 reports `notification: failed`. Email is not built.
 
 ## Retries and failures
@@ -155,7 +153,7 @@ pytest tests/test_integrations.py tests/test_n8n_workflows.py
 
 `test_n8n_workflows.py` checks the exported files (valid JSON, every node reachable, branches and
 error outputs connected, no secrets or credential ids, only the two integration endpoints called,
-bounded retries, security messages without titles). It does not run n8n.
+bounded retries, security messages without titles, and that no workflow reads the environment). It does not run n8n.
 
 With the backend and n8n running and the workflows active:
 
@@ -173,6 +171,6 @@ for the 502 case.
 - The workflows have not been imported into a running n8n or run against live Slack, so node
   parameters may need adjusting for your n8n version. Only the workflow JavaScript has been executed.
 - `INTEGRATION_API_KEY` is one shared key with no rotation or per-caller identity.
-- The dashboard's own endpoints still have no authentication.
+- The dashboard's own endpoints require a sign-in; n8n uses only the integration key, which opens nothing else.
 - A retry after a timeout returns the first ticket even if the retried text differs.
 - Email notification is not implemented.

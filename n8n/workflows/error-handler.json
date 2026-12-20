@@ -38,20 +38,26 @@
     {
       "id": "7525e210-bfa5-5ea2-9933-067a5442ca5c",
       "name": "Send Error Alert",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
       "position": [
         480,
         200
       ],
       "parameters": {
-        "method": "POST",
-        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ text: $json.text }) }}",
-        "options": {
-          "timeout": 10000
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "itsm-alerts",
+          "mode": "name"
+        },
+        "text": "={{ $json.text }}",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "",
+          "name": "ITSM Slack Bot"
         }
       },
       "retryOnFail": true,
