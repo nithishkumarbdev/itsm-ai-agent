@@ -3,6 +3,9 @@
 .env.*
 !.env.example
 
+# Database dumps (they hold real ticket data)
+*.dump
+
 # Python
 __pycache__/
 *.py[cod]

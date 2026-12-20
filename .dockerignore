@@ -19,6 +19,10 @@ htmlcov/
 frontend/
 infra/
 deploy/
+docs/
+SECURITY.md
+CONTRIBUTING.md
+CHANGELOG.md
 README.md
 compose.yaml
 Dockerfile
