@@ -15,6 +15,10 @@
 
 name: itsm-ai-agent
 
+# The database address, shared by the one-shot migration and the backend (the host is the service name "database",
+# never localhost, which would be the container itself). Use a URL-safe POSTGRES_PASSWORD: it is placed inside this URL.
+x-database-url: &database_url postgresql+psycopg://${POSTGRES_USER:-itsm}:${POSTGRES_PASSWORD}@database:5432/${POSTGRES_DB:-itsm}
+
 services:
   database:
     image: ${POSTGRES_IMAGE:-postgres:16-alpine}
@@ -36,19 +40,42 @@ services:
     # Deliberately no `ports:` - PostgreSQL is reachable only from other containers.
     # Inspect it with: docker compose exec database psql -U itsm itsm
 
-  backend:
-    build:
+  # Runs once, to completion, before the backend starts: `alembic upgrade head`. The schema changes only here, never in the
+  # application, and only ONE such process ever runs (a PostgreSQL advisory lock also guards against a second).
+  # On a database created by an earlier version it adopts the existing tables safely (see docs/database-and-migrations.md);
+  # if that database has drifted it stops with an explanation and the backend never starts.
+  migrate:
+    build: &backend_build
       context: .
       target: runtime
+    image: itsm-ai-agent-backend:local
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: *database_url
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks: [itsm]
+
+  backend:
+    build: *backend_build
     image: itsm-ai-agent-backend:local
     restart: unless-stopped
     depends_on:
       database:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     environment:
-      # The host is the service name "database", never localhost (that would be this container).
-      # Use a URL-safe POSTGRES_PASSWORD (letters and digits): it is placed inside this URL.
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-itsm}:${POSTGRES_PASSWORD}@database:5432/${POSTGRES_DB:-itsm}
+      DATABASE_URL: *database_url
+      # Set to true when the dashboard is served over HTTPS: the session cookie is then sent only over TLS.
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-8}
       # The single origin the browser's dashboard is served from (CORS).
       FRONTEND_ORIGIN: http://localhost:${FRONTEND_PORT:-3000}
       LLM_PROVIDER: ${LLM_PROVIDER:-anthropic}
@@ -125,15 +152,11 @@ services:
       WEBHOOK_URL: http://localhost:${N8N_PORT:-5678}/
       GENERIC_TIMEZONE: ${TZ:-UTC}
       TZ: ${TZ:-UTC}
-      # Read by the workflows through $env (see n8n/README.md). "false" is required for that:
-      # anyone who can edit workflows can then read this container's environment, which is why
-      # only these variables are passed to n8n and no database or API secrets.
-      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
-      FASTAPI_BASE_URL: http://backend:8000
-      # n8n calls its own webhook from inside the container, so this is n8n's internal port.
-      N8N_NOTIFY_WEBHOOK_URL: http://localhost:5678/webhook/itsm-notify
-      DASHBOARD_BASE_URL: http://localhost:${FRONTEND_PORT:-3000}
-      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
+      # Workflow expressions and Code nodes cannot read this container's environment: it holds the
+      # encryption key. Secrets live in n8n credentials (the Slack bot token and the two Header Auth
+      # keys), and the few non-secret addresses are written in the workflows themselves
+      # (http://backend:8000 is the Compose service name; see n8n/README.md).
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "true"
     ports:
       - "127.0.0.1:${N8N_PORT:-5678}:5678"
     volumes:
