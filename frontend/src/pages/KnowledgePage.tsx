@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api } from "../api/endpoints";
 import { messageFor } from "../api/errors";
+import { useIsAdmin } from "../auth";
 import { CategoryText, Empty, ErrorState, Loading } from "../components";
 import { formatTimestamp } from "../display";
 import { useAsync } from "../hooks";
@@ -9,6 +10,7 @@ import type { KnowledgeDocumentSummary } from "../types/api";
 function Row({ doc, onChanged }: { doc: KnowledgeDocumentSummary; onChanged: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const isAdmin = useIsAdmin(); // only decides what is shown: the backend refuses this change for anyone else
 
   async function toggle() {
     setBusy(true);
@@ -26,7 +28,11 @@ function Row({ doc, onChanged }: { doc: KnowledgeDocumentSummary; onChanged: () 
       <td>{doc.is_active ? "Active" : "Inactive"}</td>
       <td>{formatTimestamp(doc.updated_at)}</td>
       <td>
-        <button disabled={busy} onClick={toggle}>{doc.is_active ? "Deactivate" : "Activate"}</button>
+        {isAdmin ? (
+          <button disabled={busy} onClick={toggle}>{doc.is_active ? "Deactivate" : "Activate"}</button>
+        ) : (
+          <span className="muted">Administrators only</span>
+        )}
         {error ? <span role="alert" className="muted"> {error}</span> : null}
       </td>
     </tr>

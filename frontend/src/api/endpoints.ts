@@ -1,6 +1,6 @@
 import type {
   AuditEvent, Category, EvaluationReport, GuardrailStatus, KnowledgeChunk, KnowledgeDocumentSummary,
-  Priority, Team, Ticket, TicketListResponse, TicketStats, TicketStatus,
+  Priority, Session, Team, Ticket, TicketListResponse, TicketStats, TicketStatus,
 } from "../types/api";
 import { request } from "./client";
 
@@ -19,6 +19,10 @@ export interface TicketListParams {
 
 // One function per backend endpoint the dashboard actually uses. Nothing speculative.
 export const api = {
+  login: (username: string, password: string) =>
+    request<Session>("/auth/login", { method: "POST", body: { username, password }, anonymous: true }),
+  logout: () => request<void>("/auth/logout", { method: "POST" }),
+  me: () => request<Session>("/auth/me", { anonymous: true }),
   listTickets: (params: TicketListParams = {}) => request<TicketListResponse>("/tickets", { query: { ...params } }),
   getTicket: (id: string) => request<Ticket>(`/tickets/${id}`),
   getTicketStats: () => request<TicketStats>("/tickets/stats"),

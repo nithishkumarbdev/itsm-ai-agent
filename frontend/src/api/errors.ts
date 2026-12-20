@@ -1,5 +1,5 @@
 export class ApiError extends Error {
-  readonly kind: "unreachable" | "not_found" | "validation" | "conflict" | "server" | "unexpected";
+  readonly kind: "unreachable" | "unauthenticated" | "forbidden" | "not_found" | "validation" | "conflict" | "server" | "unexpected";
   readonly status: number | null;
 
   constructor(kind: ApiError["kind"], message: string, status: number | null = null) {
@@ -33,6 +33,8 @@ export function describeErrorBody(body: unknown): string | null {
 
 export function errorFromResponse(status: number, body: unknown): ApiError {
   const message = describeErrorBody(body);
+  if (status === 401) return new ApiError("unauthenticated", message ?? "Please sign in", status);
+  if (status === 403) return new ApiError("forbidden", message ?? "Your role may not do that", status);
   if (status === 404) return new ApiError("not_found", message ?? "Not found", status);
   if (status === 409) return new ApiError("conflict", message ?? "That action is not allowed right now", status);
   if (status === 422 || status === 400) return new ApiError("validation", message ?? "The request was not valid", status);

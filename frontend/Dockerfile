@@ -13,10 +13,12 @@ ARG NGINX_VERSION=1.27
 
 FROM node:${NODE_VERSION}-alpine AS build
 WORKDIR /app
-# package-lock.json is optional only because none is committed yet: with it `npm ci` gives a
-# reproducible install, without it `npm install` resolves the ranges in package.json afresh.
+# The install is reproducible or it does not happen: `npm ci` installs exactly what package-lock.json records and
+# fails if it disagrees with package.json. There is deliberately no fallback to `npm install`, which would resolve
+# the version ranges afresh. (The `*` only lets the next line explain a missing lockfile instead of a cryptic COPY error.)
 COPY package.json package-lock.json* ./
-RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
+RUN test -f package-lock.json || { echo "frontend/package-lock.json is missing. Run 'npm install' in frontend/ once and commit the file." >&2; exit 1; }
+RUN npm ci
 COPY index.html tsconfig.json vite.config.ts ./
 COPY src ./src
 ARG VITE_API_BASE_URL=http://localhost:8000

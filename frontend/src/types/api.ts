@@ -10,6 +10,15 @@ export type GuardrailStatus = "passed" | "requires_human_review" | "ungrounded" 
 export type Team = "Security" | "Network" | "Hardware / IT Support" | "Access Management" | "IT Support";
 
 /** A retrieved chunk as stored on a ticket: ids and a score, never the chunk text. */
+export type Role = "admin" | "operator";
+
+/** Who is signed in, and the CSRF token to send on state-changing requests. */
+export interface Session {
+  username: string;
+  role: Role;
+  csrf_token: string;
+}
+
 export interface RetrievedDocumentRef {
   document_id: string;
   document_title: string;
