@@ -59,6 +59,13 @@ jobs:
           cache-dependency-path: requirements*.txt
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
+      - name: Migrations build the complete schema on an empty database, and it matches the models
+        env:
+          DATABASE_URL: postgresql+psycopg://itsm:ci_only_not_a_secret@localhost:5432/itsm_migrate
+        run: |
+          python -c "import psycopg; psycopg.connect('postgresql://itsm:ci_only_not_a_secret@localhost:5432/itsm_test', autocommit=True).execute('CREATE DATABASE itsm_migrate')"
+          alembic upgrade head
+          python -m scripts.check_schema
       - name: Run the test suite
         # The suite uses a mock LLM and a mock embedder: no API key and no network call to an AI provider.
         run: pytest --junitxml=pytest-report.xml
@@ -80,26 +87,29 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v6
+      - name: Require the lock file
+        working-directory: .
+        run: test -f frontend/package-lock.json || { echo "::error title=No package-lock.json::Run 'npm install' in frontend/ once and commit frontend/package-lock.json. CI installs only from the lock file."; exit 1; }
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
-          # No `cache: npm` yet: it needs frontend/package-lock.json, which is not committed.
-          # Add `cache: npm` and `cache-dependency-path: frontend/package-lock.json` once it is.
-      - name: Install dependencies
-        shell: bash
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            echo "::warning title=No package-lock.json::Falling back to 'npm install', which is NOT reproducible. Run 'npm install' in frontend/ once and commit package-lock.json."
-            npm install
-          fi
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies (exactly what the lock file records)
+        run: npm ci
       - name: Type check
         run: npx tsc -b
       - name: Tests
         run: npm test
       - name: Production build
         run: npm run build
+      - name: Check that the API address is really compiled into the bundle
+        # Docker and AWS depend on VITE_API_BASE_URL being baked in at build time. Build once with a
+        # distinctive address and require it to appear in the output, so a broken setting fails here
+        # instead of shipping a dashboard that calls the wrong backend.
+        run: |
+          VITE_API_BASE_URL=http://ci-api-check.invalid:9 npx vite build --outDir "$RUNNER_TEMP/dist-check"
+          grep -rqF "ci-api-check.invalid:9" "$RUNNER_TEMP/dist-check/assets"
 
   evaluation:
     name: AI evaluation (deterministic)
@@ -130,6 +140,8 @@ jobs:
           cache-dependency-path: requirements*.txt
       - name: Install dependencies
         run: pip install -r requirements.txt
+      - name: Create the schema with the migrations (the only way it is created)
+        run: alembic upgrade head
       - name: Run the evaluation and the regression gate
         shell: bash # explicit bash enables pipefail, so a failing runner cannot be hidden by `tee`
         env:
@@ -199,9 +211,16 @@ jobs:
         run: |
           docker run --rm --entrypoint sh itsm-ai-agent-backend:local -c 'test ! -e /app/.env'
           docker run --rm --entrypoint sh itsm-ai-agent-frontend:local -c 'test ! -e /usr/share/nginx/html/.env'
-      - name: Start the stack and wait until every service is healthy
-        run: docker compose up -d --wait --wait-timeout 300
-      - name: Smoke test (health, n8n to backend, create a ticket, persistence across stop/start)
+      - name: Start the stack (the one-shot migration runs first and the backend waits for it)
+        run: docker compose up -d
+      - name: Create a throwaway user for the smoke test (every endpoint but /health needs a sign-in)
+        run: |
+          password=$(openssl rand -hex 16)
+          echo "::add-mask::$password"
+          docker compose exec -T -e SMOKE_PASSWORD="$password" backend python -m scripts.manage_users create --username ci-smoke --role operator --password-env SMOKE_PASSWORD
+          echo "VERIFY_USERNAME=ci-smoke" >> "$GITHUB_ENV"
+          echo "VERIFY_PASSWORD=$password" >> "$GITHUB_ENV"
+      - name: Smoke test (health, sign in, create a ticket, n8n to backend, persistence across stop/start)
         # No LLM or embedding key is configured: creating a ticket does not call either.
         run: bash scripts/verify_docker.sh --restart
       - name: Show service state and logs
@@ -234,12 +253,8 @@ jobs:
           pip-audit -r requirements.txt
       - name: Audit frontend dependencies that ship to users (high and critical only)
         working-directory: frontend
-        shell: bash
         run: |
-          if [ ! -f package-lock.json ]; then
-            echo "::warning title=No package-lock.json::Auditing a lock file generated just now from the version ranges in package.json."
-            npm install --package-lock-only --ignore-scripts
-          fi
+          test -f package-lock.json || { echo "::error title=No package-lock.json::Cannot audit without the lock file (see the frontend job)."; exit 1; }
           npm audit --omit=dev --audit-level=high
 
   result:
