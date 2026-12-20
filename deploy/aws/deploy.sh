@@ -35,13 +35,33 @@ compose() { # compose RELEASE_DIR IMAGE_TAG args...
     -f "$dir/compose.yaml" -f "$dir/deploy/aws/compose.aws.yaml" --env-file "$APP/.env" "$@"
 }
 
+# Waits until the four long-running services report healthy. Polled with `docker inspect` rather than `up --wait`,
+# which can treat the finished one-shot `migrate` container as a failure on some Compose versions.
+wait_healthy() { # wait_healthy RELEASE_DIR RELEASE_ID
+  local i svc cid state all
+  for i in $(seq 1 "${ITSM_HEALTH_TRIES:-60}"); do   # about 5 minutes by default; overridable only so the logic can be tested
+    all=1
+    for svc in database backend frontend n8n; do
+      cid="$(compose "$1" "$2" ps -q "$svc" 2>/dev/null)"
+      state="$([ -n "$cid" ] && docker inspect --format '{{.State.Health.Status}}' "$cid" 2>/dev/null || true)"
+      [ "$state" = "healthy" ] || { all=0; break; }
+    done
+    [ "$all" = 1 ] && return 0
+    sleep "${ITSM_HEALTH_SLEEP:-5}"
+  done
+  return 1
+}
+
 # NOTE: this function is called from an `if`, where bash IGNORES `set -e`. Every step therefore ends in
 # `|| return 1`; without that, an early failure (for example a missing secret) could be hidden by a later
 # command succeeding, and a failed deployment would be reported as a success.
 start_release() { # start_release RELEASE_DIR RELEASE_ID
   compose "$1" "$2" config --quiet || return 1           # fails loudly if a required secret is missing
   compose "$1" "$2" pull || return 1
-  compose "$1" "$2" up -d --no-build --wait --wait-timeout 300 || return 1
+  # The one-shot `migrate` service runs first (the backend depends on it): if the migration fails, `up` fails here
+  # and the previous release is restored, with the database exactly as the failed migration left it (it is transactional).
+  compose "$1" "$2" up -d --no-build || return 1
+  wait_healthy "$1" "$2" || return 1
   curl -fsS --max-time 10 http://127.0.0.1:8000/health >/dev/null || return 1
   curl -fsS --max-time 10 http://127.0.0.1:3000/ >/dev/null || return 1
   curl -fsS --max-time 10 http://127.0.0.1:5678/healthz >/dev/null || return 1

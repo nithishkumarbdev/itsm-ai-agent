@@ -15,6 +15,16 @@ services:
         awslogs-region: ${AWS_REGION:?}
         awslogs-group: /itsm-ai-agent/backend
         awslogs-stream: ${IMAGE_TAG:?}
+  migrate:
+    build: !reset null
+    image: ${ECR_REGISTRY:?}/itsm-ai-agent/backend:${IMAGE_TAG:?}
+    pull_policy: always
+    logging:
+      <<: *logging
+      options:
+        awslogs-region: ${AWS_REGION:?}
+        awslogs-group: /itsm-ai-agent/backend
+        awslogs-stream: ${IMAGE_TAG:?}-migrate
   frontend:
     build: !reset null
     image: ${ECR_REGISTRY:?}/itsm-ai-agent/frontend:${IMAGE_TAG:?}
