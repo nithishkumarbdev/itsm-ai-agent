@@ -14,7 +14,8 @@ import sys
 from sqlalchemy import select
 
 from app.api.deps import get_embedding_client
-from app.db.database import Base, SessionLocal, engine
+from app.db.database import SessionLocal, engine
+from app.db.schema_state import require_current_schema
 from app.embeddings.base import EmbeddingError
 from app.models import KnowledgeDocument
 from app.services.indexing import index_document
@@ -23,7 +24,7 @@ from app.services.indexing import index_document
 def main() -> int:
     embedder = get_embedding_client()
     print(f"Embedding model: {embedder.model} ({embedder.dimension} dimensions)\n")
-    Base.metadata.create_all(bind=engine)
+    require_current_schema(engine)  # tables come from migrations only: `alembic upgrade head`
     with SessionLocal() as db:
         documents = list(db.scalars(select(KnowledgeDocument).order_by(KnowledgeDocument.title)))
         if not documents:

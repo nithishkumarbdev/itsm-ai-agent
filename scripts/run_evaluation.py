@@ -30,7 +30,8 @@ from pathlib import Path
 
 from app.api.deps import get_embedding_client, get_llm_client
 from app.core.config import settings
-from app.db.database import Base, SessionLocal, engine
+from app.db.database import SessionLocal, engine
+from app.db.schema_state import require_current_schema
 from app.evaluation.baseline import check_regression, load_baseline, save_baseline
 from app.evaluation.providers import EvaluationEmbeddingClient, KeywordClassifierLLM
 from app.evaluation.report import compute_metrics, render_json_report, render_text_report
@@ -42,7 +43,7 @@ from app.services.retrieval import RetrievalService
 
 # The mock embedder's bag-of-words scores run lower than a real embedding model's, the same
 # reason the test suite uses 0.20 instead of the app's default 0.30 (see tests/conftest.py
-# and the README's Retrieval section). Measured by hand against the shipped dataset before
+# and docs/ai-and-rag.md, Retrieval). Measured by hand against the shipped dataset before
 # this threshold was chosen.
 DETERMINISTIC_MIN_SCORE = 0.20
 
@@ -78,7 +79,7 @@ def main() -> int:
     print(f"Mode: {args.mode}  |  model: {model_name}  |  embedding: {retriever.embedding_model}")
     print(f"Dataset: {args.dataset or 'evaluation/cases/v1.yaml'}  ({len(dataset)} cases, version {dataset.version})\n")
 
-    Base.metadata.create_all(bind=engine)
+    require_current_schema(engine)  # tables come from migrations only: `alembic upgrade head`
     with SessionLocal() as db:
         results = run_dataset(db, dataset.cases, classifier=classifier, retriever=retriever, resolver=resolver)
 

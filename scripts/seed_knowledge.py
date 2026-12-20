@@ -8,14 +8,15 @@ Run from the repository root, with DATABASE_URL set in .env:
     python -m scripts.seed_knowledge
 """
 
-from app.db.database import Base, SessionLocal, engine
+from app.db.database import SessionLocal, engine
+from app.db.schema_state import require_current_schema
 from app.services.knowledge import seed_documents
 from app.services.knowledge_seed import load_seed_documents
 
 
 def main() -> None:
     documents = load_seed_documents()  # fails before touching the database if a file is bad
-    Base.metadata.create_all(bind=engine)  # same table setup as the app does at startup
+    require_current_schema(engine)  # tables come from migrations only: `alembic upgrade head`
     with SessionLocal() as db:
         result = seed_documents(db, documents)
         db.commit()

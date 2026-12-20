@@ -8,7 +8,7 @@ Dependency-free on purpose, so CI can run it with nothing installed and so can y
 It looks for well-known credential formats, private-key blocks, database URLs that carry a real
 password, secret-looking environment assignments, and committed .env files. It is a safety net,
 not a full scanner: it cannot find a secret that has no recognisable shape, so also turn on GitHub's
-secret scanning and push protection (see the README).
+secret scanning and push protection (see docs/github-actions.md).
 
 A match prints the file, line, rule and a redacted hint, never the secret. A line can be exempted
 with the comment  scan-secrets: ignore  (use it for a documented fake value, never for a real one).
